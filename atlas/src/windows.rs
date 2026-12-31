@@ -7,6 +7,10 @@ use std::{
     path::{Component, Path, Prefix},
 };
 
+mod notifications;
+pub use notifications::{Change, ChangeKind, Watcher};
+pub(crate) use notifications::{MAX_BATCH, MAX_NAMES};
+
 // https://learn.microsoft.com/windows/win32/api/fileapi/ns-fileapi-by_handle_file_information
 #[repr(C)]
 #[derive(Default)]
@@ -24,9 +28,6 @@ struct Info {
 unsafe extern "system" {
     fn GetDriveTypeW(root: *const u16) -> u32;
     fn GetFileInformationByHandle(handle: *mut c_void, info: *mut Info) -> i32;
-    fn FindFirstChangeNotificationW(path: *const u16, tree: i32, filter: u32) -> *mut c_void;
-    fn FindNextChangeNotification(h: *mut c_void) -> i32;
-    fn FindCloseChangeNotification(h: *mut c_void) -> i32;
     fn WaitForSingleObject(h: *mut c_void, ms: u32) -> u32;
 }
 
@@ -91,50 +92,6 @@ fn identity_of(file: File) -> io::Result<String> {
         "{:08x}-{:08x}{:08x}",
         info.serial, info.high, info.low
     ))
-}
-
-// Coarse notifications are invalidations. Arm before enumeration, rearm
-// before publishing an event, reconcile the entire scope on loss or error.
-// https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-findfirstchangenotificationw
-// https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-findnextchangenotification
-// https://learn.microsoft.com/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject
-pub struct Watcher(*mut c_void);
-impl Watcher {
-    pub fn start(root: &Path) -> io::Result<Self> {
-        use std::os::windows::ffi::OsStrExt;
-        let path = super::folder(root)?;
-        let mut wide: Vec<_> = path.as_os_str().encode_wide().collect();
-        wide.push(0);
-        // SAFETY: live NUL-terminated local directory. Only file/directory
-        // names and security changes. Recheck read access on every action.
-        let handle = unsafe { FindFirstChangeNotificationW(wide.as_ptr(), 1, 0x103) };
-        if handle as isize == -1 || handle.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self(handle))
-    }
-    pub fn wait(&mut self, ms: u32) -> io::Result<bool> {
-        // SAFETY: this receiver owns the valid notification until Drop.
-        match unsafe { WaitForSingleObject(self.0, ms) } {
-            258 => Ok(false),
-            0 => {
-                // SAFETY: this handle has just signalled, no other waiter.
-                if unsafe { FindNextChangeNotification(self.0) } == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(true)
-            }
-            _ => Err(io::Error::last_os_error()),
-        }
-    }
-}
-impl Drop for Watcher {
-    fn drop(&mut self) {
-        // SAFETY: unique handle returned by FindFirstChangeNotificationW.
-        unsafe {
-            FindCloseChangeNotification(self.0);
-        }
-    }
 }
 
 // https://learn.microsoft.com/windows/win32/api/winnls/nf-winnls-normalizestring

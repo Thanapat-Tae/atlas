@@ -162,11 +162,47 @@ struct Slot {
     watcher: Option<Watcher>,
     status: String,
     earliest: Instant,
+    batch: Vec<atlas::Change>,
+    flush: Option<Instant>,
+    write_after: Instant,
     reserved: (usize, usize),
     expanded: bool,
     due: Option<Instant>,
 }
+
+const COALESCE: Duration = Duration::from_millis(100);
+const GAP: Duration = Duration::from_secs(20);
+impl Slot {
+    fn observe(&mut self, events: io::Result<Vec<atlas::Change>>, now: Instant) {
+        let room = 1024usize.saturating_sub(self.batch.len());
+        match events {
+            Ok(v) if v.is_empty() => return,
+            Ok(v)
+                if v.len() <= room
+                    && self
+                        .batch
+                        .iter()
+                        .chain(&v)
+                        .map(|e| e.path.as_os_str().len())
+                        .sum::<usize>()
+                        <= 1024 * 1024 =>
+            {
+                self.batch.extend(v);
+            }
+            _ => {
+                self.batch.clear();
+                self.watcher = None;
+                self.status = "Live updates interrupted · Rechecking".into();
+            }
+        }
+        // Fixed from the first event, even if more events keep arriving.
+        self.due.get_or_insert((now + COALESCE).max(self.earliest));
+    }
+}
 struct Set {
+    last_poll: Instant,
+    wall: std::time::SystemTime,
+    validate_at: Instant,
     plan: Arc<Plan>,
     stop: Arc<AtomicBool>,
     slots: Vec<Slot>,
@@ -192,6 +228,9 @@ impl Set {
                 watcher: None,
                 status: "Waiting".into(),
                 earliest: Instant::now(),
+                batch: Vec::new(),
+                flush: None,
+                write_after: Instant::now(),
                 reserved: (0, 0),
                 expanded: false,
                 due: None,
@@ -199,6 +238,9 @@ impl Set {
             .collect();
         Self {
             plan: Arc::new(plan),
+            last_poll: Instant::now(),
+            wall: std::time::SystemTime::now(),
+            validate_at: Instant::now(),
             stop: Arc::new(AtomicBool::new(false)),
             slots,
             todo: VecDeque::new(),
@@ -270,6 +312,8 @@ impl Set {
                 }
                 .into();
                 s.due = None;
+                s.batch.clear();
+                s.flush = None;
                 self.todo.push_back(i);
             }
         }
@@ -357,20 +401,61 @@ impl Set {
         let mut dirty = Vec::new();
         for (i, s) in self.slots.iter_mut().enumerate() {
             if let Some(w) = s.watcher.as_mut() {
-                let event = w.wait(0);
-                if !matches!(event, Ok(false)) {
-                    if event.is_err() {
-                        s.watcher = None;
-                    }
-                    s.due
-                        .get_or_insert((now + Duration::from_millis(180)).max(s.earliest));
-                }
+                let changes = self.plan.changes(i, w, 0);
+                s.observe(changes, now);
             }
             if s.due.is_some_and(|t| t <= now) {
                 dirty.push(i)
             }
         }
         dirty
+    }
+    fn patch(
+        &mut self,
+        n: usize,
+        limit: usize,
+        now: Instant,
+        keep: impl FnMut() -> bool,
+    ) -> io::Result<bool> {
+        let (max, bytes) = self.budget(n, limit);
+        let slot = &mut self.slots[n];
+        slot.due = None;
+        let events = std::mem::take(&mut slot.batch);
+        if slot.watcher.is_none() {
+            return Err(denied());
+        }
+        let idx = slot.snapshot.as_mut().ok_or_else(denied)?;
+        let changed = self.plan.update(n, idx, &events, max, bytes, keep)?;
+        if changed {
+            slot.reserved = (idx.count(), idx.storage_bytes());
+            slot.status = idx.coverage_status(false);
+            slot.flush = Some((now + Duration::from_secs(3)).max(slot.write_after));
+        }
+        Ok(changed)
+    }
+    fn check_elapsed(&mut self, now: Instant, wall: std::time::SystemTime) -> bool {
+        // Windows clocks may disagree across sleep. Treat clock reversal,
+        // suspension or an unexplained gap as lost notification coverage.
+        let gap = now.saturating_duration_since(self.last_poll) > GAP
+            || !matches!(wall.duration_since(self.wall),Ok(dt) if dt<=GAP);
+        self.last_poll = now;
+        self.wall = wall;
+        gap
+    }
+    fn flush_one(&mut self, now: Instant) {
+        let Some(h) = &self.hints else { return };
+        for (i, s) in self.slots.iter_mut().enumerate() {
+            if s.flush.is_some_and(|d| d <= now) && s.due.is_none() {
+                s.flush = None;
+                s.write_after = now + MINUTE;
+                if let Some(idx) = &s.snapshot
+                    && h.store(&self.plan, i, idx).is_err()
+                {
+                    s.status.push_str(" · Cache not saved");
+                }
+                return;
+            }
+        }
     }
 }
 
@@ -427,7 +512,14 @@ impl Core {
                 MINUTE
             };
             match commands.recv_timeout(delay) {
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => {
+                    // Drop the set to cancel walks and close outstanding native
+                    // requests. A late completion cannot publish a snapshot.
+                    runner.set = None;
+                    drop(runner.tx);
+                    while runner.rx.recv().is_ok() {}
+                    return;
+                }
                 Ok(None) => self.notified.store(false, Ordering::Release),
                 Ok(Some(a)) => runner.command(a),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -547,6 +639,9 @@ impl Runner<'_> {
         self.core.state(msg);
     }
     fn begin(&mut self, changed: bool) {
+        self.prepare(changed, false)
+    }
+    fn prepare(&mut self, changed: bool, health: bool) {
         if changed {
             self.core.post(News::Scope(self.info.root()));
             self.set = None;
@@ -568,11 +663,11 @@ impl Runner<'_> {
             };
             policy.plan(&transient, &self.info.catalog)
         };
-        if self
+        let replaced = self
             .set
             .as_ref()
-            .is_none_or(|s| !s.plan.same_coverage(&plan))
-        {
+            .is_none_or(|s| !s.plan.same_coverage(&plan));
+        if replaced {
             if self.set.is_some() {
                 self.core.post(News::View(
                     self.core.rev.load(Ordering::Acquire),
@@ -607,7 +702,24 @@ impl Runner<'_> {
             for slot in &mut set.slots {
                 slot.expanded = false;
             }
-            set.queue(0..set.slots.len());
+            if health && !replaced {
+                let mut retry = Vec::new();
+                for (i, slot) in set.slots.iter_mut().enumerate() {
+                    if slot.watcher.is_none()
+                        && set.plan.valid(i)
+                        && let Ok(w) = Watcher::start(&set.plan.roots[i].path)
+                    {
+                        slot.watcher = Some(w);
+                        retry.push(i);
+                    }
+                }
+                if retry.is_empty() {
+                    return;
+                }
+                set.queue(retry);
+            } else {
+                set.queue(0..set.slots.len());
+            }
             if set.busy() {
                 self.scans += 1;
                 self.core.post(News::Scan(self.scans));
@@ -895,7 +1007,7 @@ impl Runner<'_> {
                 if self.policy.is_none() {
                     self.restore()
                 } else if !self.paused {
-                    self.reconcile()
+                    self.reconcile(false)
                 }
             }
             Action::Fetch {
@@ -941,7 +1053,7 @@ impl Runner<'_> {
             }
         }
     }
-    fn reconcile(&mut self) {
+    fn reconcile(&mut self, health: bool) {
         if !self.unchanged() {
             self.freeze("Saved folder changed. Restart Atlas.");
             return;
@@ -961,7 +1073,7 @@ impl Runner<'_> {
                 }
             }
         }
-        self.begin(false);
+        self.prepare(false, health);
     }
     fn launch(&mut self) {
         let Some(s) = &mut self.set else { return };
@@ -981,7 +1093,7 @@ impl Runner<'_> {
             let Some(g) = s.plan.roots.get(n) else {
                 continue;
             };
-            if !g.drive() && n < 8 && slot.watcher.is_none() {
+            if slot.watcher.is_none() {
                 slot.watcher = Watcher::start(&g.path).ok();
             }
             slot.reserved = budget;
@@ -1023,10 +1135,12 @@ impl Runner<'_> {
             let Some(slot) = set.slots.get_mut(done.index) else {
                 continue;
             };
-            slot.earliest = now + Duration::from_millis(400);
+            slot.earliest = now;
             match done.result {
                 Ok(idx) => {
-                    slot.status = idx.coverage_status(slot.watcher.is_none());
+                    slot.status = idx
+                        .coverage_status(slot.watcher.is_none())
+                        .replace("periodic", "Live updates unavailable · F5 to rescan");
                     if self.info.profile.mode == Mode::Specific
                         && self.info.profile.excluded.is_empty()
                         && let Some(dir) = &self.cache
@@ -1087,28 +1201,112 @@ impl Runner<'_> {
                 self.next = now + MINUTE;
             }
         }
+        let gap = self
+            .set
+            .as_mut()
+            .is_some_and(|s| s.check_elapsed(now, std::time::SystemTime::now()));
         if !self.paused && self.set.as_ref().is_some_and(|s| !s.busy()) {
-            if now >= self.next
-                || self
-                    .set
-                    .as_ref()
-                    .is_some_and(|s| !s.plan.verified_exclusions())
-            {
-                self.reconcile();
-            } else if let Some(s) = &mut self.set {
-                let ids = s.poll(now);
-                if !ids.is_empty() {
-                    s.queue(ids);
+            let health = now >= self.next;
+            let stale = self
+                .set
+                .as_ref()
+                .is_some_and(|s| !s.plan.verified_exclusions());
+            if health || stale || gap {
+                self.reconcile(!gap && !stale);
+            }
+            if let Some(s) = self.set.as_mut().filter(|s| !s.busy()) {
+                let mut ids = s.poll(now);
+                if health {
+                    for (i, slot) in s.slots.iter().enumerate() {
+                        if slot.due.is_some() && !ids.contains(&i) {
+                            ids.push(i)
+                        }
+                    }
+                }
+                let mut repair = Vec::new();
+                for n in ids {
+                    let limit = if self.limit {
+                        25_000
+                    } else {
+                        atlas::MAX_ENTRIES
+                    };
+                    let rev = self.core.rev.load(Ordering::Acquire);
+                    let start = Instant::now();
+                    let updated = s.patch(n, limit, now, || {
+                        self.core.rev.load(Ordering::Acquire) == rev
+                            && self.core.pending.load(Ordering::Acquire) == 0
+                            && start.elapsed() < Duration::from_millis(100)
+                    });
+                    match updated {
+                        Ok(false) => continue,
+                        Ok(true) => {}
+                        Err(_) => {
+                            let slot = &mut s.slots[n];
+                            slot.snapshot = None;
+                            slot.reserved = (0, 0);
+                            slot.watcher = None;
+                            repair.push(n);
+                        }
+                    }
+                    self.dirty = true;
+                    notify = true;
+                }
+                if !repair.is_empty() {
+                    s.queue(repair);
                     self.scans += 1;
                     self.core.post(News::Scan(self.scans));
-                    notify = true;
+                    if s.slots.iter().all(|v| v.snapshot.is_none()) {
+                        self.core.post(News::View(
+                            self.core.rev.load(Ordering::Acquire),
+                            notice("Updates interrupted. Rechecking access."),
+                        ));
+                    }
+                } else {
+                    if health
+                        && self.info.profile.mode == Mode::Specific
+                        && self.info.profile.excluded.is_empty()
+                        && let Some(slot) = s.slots.first()
+                        && (slot.flush.is_some() || self.info.error.starts_with("Index not saved"))
+                        && let Some(idx) = &slot.snapshot
+                        && let Some(dir) = &self.cache
+                        && let Some(records) = &self.records
+                    {
+                        if records.check_live(dir).is_err() {
+                            self.freeze("Saved folder changed. Restart Atlas.");
+                            return;
+                        }
+                        if session::remember_in(&self.info.root(), idx, dir).is_err() {
+                            self.info.error="Index not saved. Search continues. Atlas will retry on the next scan.".into();
+                        } else {
+                            self.records = records.after_snapshot(dir).ok();
+                            if self.records.is_none() {
+                                self.freeze("Saved folder changed. Restart Atlas.");
+                                return;
+                            }
+                            if self.info.error.starts_with("Index not saved") {
+                                self.info.error.clear();
+                            }
+                        }
+                        notify = true;
+                        self.dirty = true;
+                    }
+                    if !self.dirty
+                        && self.last == self.core.rev.load(Ordering::Acquire)
+                        && s.request.is_none()
+                    {
+                        s.flush_one(now);
+                    }
                 }
             }
         }
         self.launch();
         let id = self.core.rev.load(Ordering::Acquire);
         let Some(s) = &mut self.set else { return };
-        if s.invalidate() {
+        let validate = self.dirty || self.last != id || s.request.is_some() || now >= s.validate_at;
+        if validate {
+            s.validate_at = now + Duration::from_secs(2);
+        }
+        if validate && s.invalidate() {
             if s.slots.iter().all(|v| v.snapshot.is_none()) {
                 self.core.post(News::View(
                     id,

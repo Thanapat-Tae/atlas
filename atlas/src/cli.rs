@@ -341,7 +341,7 @@ fn run() -> io::Result<u8> {
         let scope = dir.clone();
         let (ready, armed) = std::sync::mpsc::sync_channel(0);
         std::thread::spawn(move || {
-            let mut watcher = atlas::Watcher::start(Path::new(&scope));
+            let mut watcher = atlas::Watcher::start_cli(Path::new(&scope));
             let _ = ready.send(());
             let reason = if watcher
                 .as_mut()

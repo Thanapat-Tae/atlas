@@ -582,3 +582,199 @@ fn uneven_locations_lend_unused_capacity_without_breaking_caps() -> io::Result<(
         Ok(())
     })
 }
+
+#[test]
+fn health_does_not_walk_and_gaps_repair_once() -> io::Result<()> {
+    trial("healthgap", |t| {
+        t.a.configure(Edit::Add(t.docs.clone()));
+        t.settle()?;
+        let scans = t.r.scans;
+        for _ in 0..30 {
+            t.r.next = Instant::now();
+            t.settle()?;
+        }
+        assert_eq!(t.r.scans, scans);
+        let set = t.r.set.as_mut().ok_or_else(denied)?;
+        set.wall -= Duration::from_secs(60);
+        t.settle()?;
+        assert_eq!(t.r.scans, scans + 1);
+        t.settle()?;
+        assert_eq!(t.r.scans, scans + 1);
+        t.r.command(Action::Refresh);
+        t.settle()?;
+        assert_eq!(t.r.scans, scans + 2);
+        let set = t.r.set.as_mut().ok_or_else(denied)?;
+        let s = &mut set.slots[0];
+        let now = Instant::now();
+        for _ in 0..3 {
+            s.observe(Err(io::ErrorKind::InvalidData.into()), now);
+        }
+        assert!(s.watcher.is_none());
+        assert!(set.poll(now).is_empty());
+        assert_eq!(set.poll(now + COALESCE), [0]);
+        set.slots[0].due = Some(now);
+        t.settle()?;
+        assert_eq!(t.r.scans, scans + 3);
+        let set = t.r.set.as_mut().ok_or_else(denied)?;
+        assert!(set.slots[0].watcher.is_some());
+        let s = &mut set.slots[0];
+        let burst = (0..1025)
+            .map(|_| atlas::Change {
+                path: t.docs.join("single"),
+                kind: atlas::ChangeKind::Modify,
+            })
+            .collect();
+        s.observe(Ok(burst), now);
+        assert!(s.batch.is_empty() && s.watcher.is_none());
+        Ok(())
+    })
+}
+#[test]
+fn live_change_during_scan_then_rename_delete_no_full_walk() -> io::Result<()> {
+    trial("raceedit", |t| {
+        let here = t.docs.join("alpha gap.txt");
+        let there = t.docs.join("alpha renamed.txt");
+        assert!(
+            t.a.client
+                .send(Action::Configure(Edit::Add(t.docs.clone())))
+        );
+        t.r.command(
+            t.requests
+                .recv()
+                .map_err(|_| denied())?
+                .ok_or_else(denied)?,
+        );
+        t.r.launch();
+        fs::write(&here, [])?;
+        t.settle()?;
+        t.type_alpha()?;
+        let scans = t.r.scans;
+        for op in 0..3 {
+            if op == 1 {
+                fs::rename(&here, &there)?
+            }
+            if op == 2 {
+                fs::remove_file(&there)?
+            }
+            let end = Instant::now() + Duration::from_secs(8);
+            loop {
+                t.settle()?;
+                let ok = match op {
+                    0 => t.a.page.hits.iter().any(|h| h.path == here),
+                    1 => {
+                        t.a.page.hits.iter().any(|h| h.path == there)
+                            && !t.a.page.hits.iter().any(|h| h.path == here)
+                    }
+                    _ => t.a.page.hits.len() == 1,
+                };
+                if ok {
+                    break;
+                }
+                if Instant::now() > end {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let set = t.r.set.as_ref().ok_or_else(denied)?;
+            assert!(t.a.page.hits.iter().all(|h| set.authorize(h)));
+            assert_eq!(t.r.scans, scans);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn four_saved_modes_revalidate_permissions_and_root_replacement() -> io::Result<()> {
+    trial("cache-modes", |t| {
+        let policy = t.r.policy.as_ref().ok_or_else(denied)?;
+        let catalog = policy.catalog([], [t.docs.clone()]);
+        let mut drive = catalog.drives.first().ok_or_else(denied)?.clone();
+        drive.enabled = true;
+        let folder = policy.grant(&t.docs, "Folder")?;
+        let item = t.docs.join("alpha Documents ไทย 文.txt");
+        for mode in [Mode::Everywhere, Mode::Custom, Mode::Specific, Mode::Pc] {
+            let p = Profile {
+                mode,
+                specific: Some(folder.clone()),
+                locations: vec![if mode == Mode::Pc {
+                    drive.clone()
+                } else {
+                    folder.clone()
+                }],
+                ..Profile::default()
+            };
+            session::save_locations(&t.cache, &p)?;
+            let h = session::Hints::bind(&t.cache, &p)?;
+            let plan = policy.plan(&p, &catalog);
+            let idx = plan.scan(0, 100, |_| true)?;
+            h.store(&plan, 0, &idx)?;
+            let mut set = Set::new(plan);
+            set.warm(h, 100);
+            let page = set.page("alpha", || false).ok_or_else(denied)?;
+            assert_eq!(page.hits.len(), 1);
+            let hit = &page.hits[0];
+            assert!(set.authorize(hit));
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&item)?;
+            assert!(!set.authorize(hit));
+            assert!(
+                set.page("alpha", || false)
+                    .ok_or_else(denied)?
+                    .hits
+                    .is_empty()
+            );
+            drop(lock);
+            let old = t.docs.with_file_name("removed");
+            fs::rename(&t.docs, &old)?;
+            fs::create_dir(&t.docs)?;
+            fs::write(&item, [])?;
+            assert!(policy.plan(&p, &catalog).roots.is_empty());
+            assert!(set.invalidate());
+            assert!(!set.authorize(hit));
+            fs::remove_file(&item)?;
+            fs::remove_dir(&t.docs)?;
+            fs::rename(old, &t.docs)?;
+            assert_eq!(policy.plan(&p, &catalog).roots.len(), 1);
+        }
+        Ok(())
+    })
+}
+#[test]
+fn offline_move_into_exclusion_never_revives_or_persists_session_hits() -> io::Result<()> {
+    trial("hidden-offline", |t| {
+        t.type_alpha()?;
+        assert!(
+            fs::read_dir(&t.cache)?
+                .all(|e| e.is_ok_and(|f| !f.file_name().to_string_lossy().starts_with("index-")))
+        );
+        let work = t.docs.join("Work");
+        let hidden = t.docs.join("Private");
+        fs::create_dir(&work)?;
+        fs::create_dir(&hidden)?;
+        fs::write(work.join("alpha classified.txt"), [])?;
+        t.a.configure(Edit::Add(t.docs.clone()));
+        t.settle()?;
+        t.a.configure(Edit::Exclude(hidden.clone()));
+        t.settle()?;
+        let hit =
+            t.a.page
+                .hits
+                .iter()
+                .find(|h| h.path.starts_with(&work))
+                .ok_or_else(denied)?
+                .clone();
+        t.r.set = None;
+        fs::rename(&work, hidden.join("Work"))?;
+        t.r.restore();
+        let set = t.r.set.as_mut().ok_or_else(denied)?;
+        assert!(!set.authorize(&hit));
+        let warm = set.page("alpha", || false).ok_or_else(denied)?;
+        assert_eq!(warm.hits.len(), 1);
+        t.settle()?;
+        assert_eq!(t.a.page.hits.len(), 1);
+        assert!(!t.a.page.hits[0].path.starts_with(&hidden));
+        Ok(())
+    })
+}

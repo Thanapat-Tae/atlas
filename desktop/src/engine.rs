@@ -69,6 +69,16 @@ pub enum News {
     Walked,
     Scan(usize),
 }
+// Field order matters: close both channels before joining the worker.
+// A worker waiting to publish a page is released by the receiver drop.
+struct Worker(Option<std::thread::JoinHandle<()>>);
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            let _ = thread.join();
+        }
+    }
+}
 pub struct Client {
     pub rx: Receiver<News>,
     tx: SyncSender<Option<Action>>,
@@ -76,6 +86,7 @@ pub struct Client {
     revision: Arc<AtomicU64>,
     pending: Arc<AtomicU64>,
     notified: Arc<AtomicBool>,
+    _worker: Worker,
 }
 impl Client {
     #[cfg(test)]
@@ -90,6 +101,7 @@ impl Client {
                 revision: Arc::new(AtomicU64::new(0)),
                 pending: Arc::new(AtomicU64::new(0)),
                 notified: Arc::new(AtomicBool::new(false)),
+                _worker: Worker(None),
             },
             requests,
             reply,
@@ -110,7 +122,7 @@ impl Client {
             query: query.clone(),
             rev: revision.clone(),
         };
-        std::thread::spawn(move || core.run(requests));
+        let thread = std::thread::spawn(move || core.run(requests));
         Self {
             rx,
             tx,
@@ -118,6 +130,7 @@ impl Client {
             revision,
             pending,
             notified,
+            _worker: Worker(Some(thread)),
         }
     }
     pub fn search(&self, q: &str) {

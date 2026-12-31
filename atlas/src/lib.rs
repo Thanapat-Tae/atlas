@@ -14,7 +14,7 @@ pub mod session;
 #[allow(unsafe_code)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{Watcher, file_identity};
+pub use windows::{Change, ChangeKind, Watcher, file_identity};
 
 // https://doc.rust-lang.org/std/os/windows/ffi/trait.OsStringExt.html
 // Keep the raw path as identity. Angle brackets cannot occur literally in
