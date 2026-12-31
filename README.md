@@ -10,6 +10,14 @@ Use **Extract All** to unpack all six files into a new folder, then open **Atlas
 
 > **Unsigned pre-release.** Keep Windows protections enabled. Stop if you see a security warning or a request for administrator access. Testing on a clean Windows installation is still pending.
 
+## Screenshots
+
+Search for `budget` and compare the highlighted folders to tell the 2025 and 2026 copies of `Budget.xlsx` apart. Select either screenshot to see it at full size.
+
+| Light mode | Dark mode |
+| :---: | :---: |
+| [![Atlas in light mode showing seven matches for budget with the 2026 spreadsheet selected](./docs/images/atlas-light.png)](./docs/images/atlas-light.png?raw=true) | [![Atlas in dark mode showing the same search with the selected spreadsheet’s full path in File details](./docs/images/atlas-dark.png)](./docs/images/atlas-dark.png?raw=true) |
+
 ## License
 
 The original Atlas code and documentation are licensed under the [MIT License](LICENSE). Third-party components retain their respective terms. See [third-party notices](THIRD-PARTY.txt).
