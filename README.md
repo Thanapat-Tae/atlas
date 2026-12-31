@@ -21,11 +21,11 @@
 
 ## Screenshots
 
-Both folders contain a file named `Budget.xlsx`. Atlas highlights the year in each path so you can tell the two copies apart. Select a screenshot to see it at full size.
+Atlas 0.1.0 shows the full path of the selected file in **File details**. Here, Studio and Finance each contain a file named `Budget.xlsx`. Select either screenshot to see the same search at full size.
 
 | Light mode | Dark mode |
 | :---: | :---: |
-| [![Atlas in light mode showing seven matches for budget with the 2026 spreadsheet selected](./docs/images/atlas-light.png)](./docs/images/atlas-light.png?raw=true) | [![Atlas in dark mode showing the same search with the selected spreadsheet’s full path in File details](./docs/images/atlas-dark.png)](./docs/images/atlas-dark.png?raw=true) |
+| [![Atlas in light mode showing eight matches for budget, with Budget.xlsx in Studio selected and a second copy in Finance](./docs/images/atlas-light.png)](./docs/images/atlas-light.png?raw=true) | [![Atlas in dark mode showing the same search with the selected spreadsheet’s full path in File details](./docs/images/atlas-dark.png)](./docs/images/atlas-dark.png?raw=true) |
 
 ## Get started
 
@@ -34,7 +34,7 @@ Both folders contain a file named `Budget.xlsx`. Atlas highlights the year in ea
 3. Type part of a filename. On first use, Atlas searches eligible local Desktop, Documents, Downloads, Pictures, Music and Videos folders for this session. To search just one folder, press <kbd>Ctrl</kbd> + <kbd>L</kbd> before typing.
 
 > [!IMPORTANT]
-> This pre-release is unsigned. Keep Windows protections enabled. Stop if you see a security warning or a request for administrator access. Testing on a clean Windows installation is still pending.
+> The linked RC7 preview is unsigned. This source tree and the screenshots show 0.1.0 in development. Keep Windows protections enabled. Stop if you see a security warning or a request for administrator access. Testing on a clean Windows installation is still pending.
 
 ## Find the right copy
 
@@ -59,18 +59,24 @@ Open **Locations** to save common folders across restarts. Existing settings tak
 | Custom locations | Only the locations you add and enable |
 | This PC | Local fixed drives you explicitly enable |
 
-### Known limitations
+### Coverage and exclusions
 
-- **Results** load as you scroll. Fast scrolling can pause, especially when moving up. A refresh can move the list. Check the selected path in **File details** before acting.
-- **Coverage** can be partial. Even when **This PC** says Ready, it can skip folders named Boot, Cache, Caches, Recovery, Windows, AppData, ProgramData or PerfLogs. Choose an eligible parent as a specific folder to include them. Access restrictions still apply.
-- **Exclusions** follow paths. Review them after moving or renaming folders. Excluding a location keeps the other temporary folders available, but **Stop excluding** can clear them. Choose locations again if needed.
+In 0.1.0, **This PC** can include folders such as `Projects\Windows` and `Projects\Cache`. Atlas still skips protected paths, reserved system locations, other profiles, links and offline files. **Locations** shows why coverage is partial. A skipped folder counts once, regardless of how many files it contains. The index has size and depth limits.
+
+Results load in batches. Scrolling can pause while Atlas verifies paths. A rescan tries to keep a visible selection in place. If the target changes, check **File details** and select it again before acting.
+
+Exclusions protect the original path and the identified folder if it moves within covered local locations. An older path-only exclusion or a missing identity can pause searches. In **Locations**, use **Confirm this folder** for a path-only record after checking the folder. If it moved, exclude its new location first. Restore a missing folder and rescan. Remove an exclusion only when you intend to allow access.
+
+Close Atlas before switching versions. Extract each ZIP to a different folder. Upgrading the application leaves the shared data in place. RC7 cannot read the new exclusion records. For rollback, keep a private copy of the entire data folder from before the upgrade. Restore it only after reviewing every old location and exclusion. Old settings can grant access you have since revoked. Never reset locations to bypass the format check.
+
+> **Using the RC7 download?** RC7 can miss ordinary folders in This PC, lose the position of the selected row on refresh and clear temporary folders after **Stop excluding**. Its exclusions follow paths only. Recheck them after a rename.
 
 ## Local data and recovery
 
-Use one copy of Atlas at a time. All builds share settings and index data under `%LOCALAPPDATA%\AtlasAlpha-v1`. These records can contain filenames, paths and folder identities.
+Use one copy of Atlas at a time. Copies share settings and index data under `%LOCALAPPDATA%\AtlasAlpha-v1`. These records can contain filenames, paths and folder identities.
 
 - **Locked data.** An index lock can delay saving. For a lock at startup or a settings lock, close other copies and restart after the lock clears.
-- **Damaged saved data.** An interrupted folder change can trigger this message. Close other copies. Use **Settings → Recover saved locations → Reset locations** only if you intend to reset your choices. Restart and select folders again. If recovery is blocked, stop and preserve the records privately.
+- **Damaged saved data.** Close other copies and restart first. Use **Settings → Recover saved locations → Reset locations** only if you intend to reset your choices. Restart and select folders again. If recovery is blocked, stop and preserve the records privately.
 - **Forget** removes active locations, exclusions and the index after confirmation. Original files remain. Choose folders manually afterward. Preferences and `retained-` recovery files can survive Forget and program removal.
 
 [Report a problem](https://github.com/Thanapat-Tae/atlas/issues) with the Atlas version, Windows version and steps using sample filenames. Keep private paths, clipboard contents, screenshots with personal details, logs and indexes out of public reports.
@@ -97,6 +103,10 @@ cargo build --locked --offline --release --bin atlas --bin atlas-desktop
 The output files are `release/atlas.exe` (console) and `release/atlas-desktop.exe` (window) under the output directory. The helper builds a local adapter for Rust's LLVM librarian. It remaps compiler paths. Inspect any new build for residual paths before sharing. No installer is produced. Maintenance source is kept for the package safety tests. The offline dependency policy is in [deny.toml](deny.toml). The application uses [VERSION](VERSION) for its display label.
 
 The synthetic filename and desktop tests exercise query handling, saved state, selection and input. They do not establish screen-reader support, real Explorer behavior, security under other Windows accounts or performance. Keep security protections enabled. The desktop needs a working OpenGL driver.
+
+### Windows artwork and versions
+
+Both applications build their Windows icon and version resources from [the icon](docs/atlas.ico) and [VERSION](VERSION). The desktop window uses the same artwork. To regenerate the seven sizes after editing the [vector](docs/atlas-icon.svg), run `node scripts/atlas-icon.mjs` with Node 24. Keep its supported SVG shapes and gradients in sync with the vector. The checked-in icon is sufficient for a normal Rust build. For a portable folder, use the names `Atlas.exe` for the desktop and `atlas-cli.exe` for the console.
 
 ## License
 
