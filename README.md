@@ -1,12 +1,14 @@
-# Atlas filename finder · private source review
+# Atlas
 
-Find files by name and metadata on Windows 11 x64. Atlas searches local folders offline. Document text search is disabled. This is a local source candidate for review.
+Atlas is an offline filename finder for Windows 11 x64, built in Rust. Type part of a filename, compare matching paths and reveal the file you want in Explorer. Atlas searches names and metadata only.
 
 ## License
 
 The original Atlas code and documentation are licensed under the [MIT License](LICENSE). Third-party components retain their respective terms. See [third-party notices](THIRD-PARTY.txt).
 
 ## Build offline
+
+This early preview is available as source only. Build instructions below assume the Rust toolchain and dependencies are already cached.
 
 Use a clean directory on a local NTFS drive outside a checkout, with no inherited Cargo overrides. Keep the extracted files together. Use PowerShell 7.2 or newer with the cached Rust 1.95.0 x86_64-pc-windows-gnu toolchain, rustup proxies, rustfmt, Clippy, the bundled LLVM linker and all locked crates already available. Set CARGO_HOME and RUSTUP_HOME to the corresponding local cache roots. A missing cache is a prerequisite failure. These commands do not fetch dependencies.
 
