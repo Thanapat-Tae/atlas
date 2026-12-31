@@ -195,7 +195,7 @@ impl Policy {
             canonical(cache)?,
             get("UserProfiles")?,
             get("Profile")?,
-            vec![get("Windows")?, get("ProgramData")?],
+            vec![get("Windows")?, get("ProgramData")?, get("LocalAppData")?],
         )?;
         let common = COMMON.into_iter().filter_map(|n| known(n).map(|p| (n, p)));
         let catalog = policy.catalog(common, drives());
@@ -330,11 +330,10 @@ impl Plan {
         if !root.drive() {
             return true;
         }
-        // No watcher is armed on a volume. Ignore OS trees, application data,
-        // trash and internal caches even if their children grant read access.
-        const INTERNAL: [&str; 19] = [
-            "$Recycle.Bin",
-            "System Volume Information",
+        // A drive-root name can identify a system tree even on a secondary disk.
+        // A project subfolder with the same name cannot. Known protected paths
+        // and profile boundaries were checked above, regardless of depth.
+        const VOLUME_ONLY: [&str; 14] = [
             "Windows",
             "ProgramData",
             "Program Files",
@@ -346,20 +345,25 @@ impl Plan {
             "AppData",
             "Cache",
             "Caches",
-            "$WinREAgent",
-            "Windows.old",
             "pagefile.sys",
             "hiberfil.sys",
             "swapfile.sys",
+        ];
+        const RESERVED: [&str; 5] = [
+            "$Recycle.Bin",
+            "System Volume Information",
+            "$WinREAgent",
+            "Windows.old",
             "$Extend",
         ];
-        if p.strip_prefix(&root.path).is_ok_and(|tail| {
-            tail.components().any(|c| {
-                INTERNAL
-                    .iter()
-                    .any(|n| c.as_os_str().eq_ignore_ascii_case(n))
+        if p.components()
+            .skip(root.path.components().count())
+            .enumerate()
+            .any(|(depth, c)| {
+                let matches = |n: &&str| c.as_os_str().eq_ignore_ascii_case(n);
+                (depth == 0 && VOLUME_ONLY.iter().any(matches)) || RESERVED.iter().any(matches)
             })
-        }) {
+        {
             return false;
         }
         // Other volumes can carry a previous Windows installation.

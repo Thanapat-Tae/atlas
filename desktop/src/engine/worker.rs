@@ -900,16 +900,7 @@ impl Runner<'_> {
             slot.earliest = now + Duration::from_millis(400);
             match done.result {
                 Ok(idx) => {
-                    slot.status = if idx.capped {
-                        "Limited"
-                    } else if idx.skipped > 0 {
-                        "Partial"
-                    } else if slot.watcher.is_none() {
-                        "Ready · periodic"
-                    } else {
-                        "Ready"
-                    }
-                    .into();
+                    slot.status = idx.coverage_status(slot.watcher.is_none());
                     if self.info.profile.mode == Mode::Specific
                         && self.info.profile.excluded.is_empty()
                         && let Some(dir) = &self.cache

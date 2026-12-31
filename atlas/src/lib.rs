@@ -346,6 +346,8 @@ pub struct Index {
     identity: String,
     entries: Vec<Entry>,
     pub skipped: usize,
+    restricted: usize,
+    unavailable: usize,
     pub capped: bool,
 }
 #[derive(Default)]
@@ -463,6 +465,8 @@ impl Index {
             identity: windows::identity(&root)?,
             entries: Vec::new(),
             skipped: 0,
+            restricted: 0,
+            unavailable: 0,
             capped: false,
         };
         let mut stack = vec![fs::read_dir(root)?];
@@ -484,6 +488,8 @@ impl Index {
             };
             let path = entry.path();
             if !allow(&path) {
+                idx.skipped += 1;
+                idx.restricted += 1;
                 continue;
             }
             let Ok(meta) = entry.metadata() else {
@@ -492,6 +498,7 @@ impl Index {
             };
             if skip(&meta) {
                 idx.skipped += 1;
+                idx.unavailable += 1;
                 continue;
             }
             let Some(raw) = path.file_name().map(display_name) else {
@@ -528,6 +535,36 @@ impl Index {
             return Err(io::ErrorKind::NotFound.into());
         }
         Ok(idx)
+    }
+    /// Counts are skipped entries (one per pruned tree), never guessed file counts.
+    pub fn coverage_status(&self, periodic: bool) -> String {
+        let mut parts = vec![
+            if self.capped {
+                "Limited"
+            } else if self.skipped > 0 {
+                "Partial"
+            } else {
+                "Ready"
+            }
+            .to_owned(),
+        ];
+        for (count, reason) in [
+            (self.restricted, "protected or excluded"),
+            (self.unavailable, "offline or linked"),
+            (
+                self.skipped
+                    .saturating_sub(self.restricted + self.unavailable),
+                "unreadable or depth limit",
+            ),
+        ] {
+            if count != 0 {
+                parts.push(format!("{count} {reason}"));
+            }
+        }
+        if periodic {
+            parts.push("periodic".into());
+        }
+        parts.join(" · ")
     }
     pub fn offline(&self) -> bool {
         if folder(&self.root).is_err() {

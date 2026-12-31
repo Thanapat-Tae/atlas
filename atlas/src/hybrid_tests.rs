@@ -192,3 +192,72 @@ fn idx_2_bg_2_mode_coverage_and_aggregate_budget() -> Outcome {
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn idx_10_this_pc_project_names_and_partial_coverage() -> Outcome {
+    use locations::*;
+    let root = fixture("drive-context")?;
+    let users = root.join("Users");
+    let me = users.join("Tester");
+    let projects = root.join("Projects");
+    let mut expected = Vec::new();
+    for folder in [
+        "Boot",
+        "Cache",
+        "Caches",
+        "Recovery",
+        "Windows",
+        "AppData",
+        "ProgramData",
+        "PerfLogs",
+        "Work",
+    ] {
+        let dir = projects.join(folder);
+        fs::create_dir_all(&dir)?;
+        let file = dir.join("invoice.txt");
+        fs::File::create_new(&file)?;
+        expected.push(file);
+    }
+    let relocated = projects.join("Managed");
+    let cache = me.join("AppData/Local/AtlasAlpha-v1");
+    let blocked = [
+        root.join("Windows"),
+        root.join("BOOT"),
+        root.join("Recovery"),
+        me.join("AppData"),
+        users.join("Other"),
+        relocated.clone(),
+        projects.join("Work/AtlasAlpha-v1"),
+    ];
+    for dir in &blocked {
+        fs::create_dir_all(dir)?;
+        fs::File::create_new(dir.join("invoice.txt"))?;
+    }
+    let policy = Policy::new(cache, users, me, vec![relocated])?;
+    let catalog = policy.catalog([], [root.clone()]);
+    let mut drive = catalog.drives.first().ok_or("drive")?.clone();
+    drive.enabled = true;
+    let mut state = Profile {
+        mode: Mode::Pc,
+        ..Profile::default()
+    };
+    state.add(drive)?;
+    let plan = policy.plan(&state, &catalog);
+    let index = plan.scan(0, 100, |_| true)?;
+    let query = Query::parse("invoice").map_err(|_| "query")?;
+    let mut hits = search(&[&index], &query, 100, || false)
+        .ok_or("cancelled")?
+        .paths;
+    hits.sort();
+    expected.sort();
+    let allowed = hits.iter().all(|file| plan.contains(0, &index, file));
+    let exact = hits == expected;
+    fs::remove_dir_all(root)?;
+    assert_eq!((hits.len(), index.skipped), (9, blocked.len()));
+    assert!(allowed && exact);
+    assert_eq!(
+        index.coverage_status(true),
+        "Partial · 7 protected or excluded · periodic"
+    );
+    Ok(())
+}
