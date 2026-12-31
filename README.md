@@ -40,10 +40,32 @@ Atlas 0.1.0 shows the full path of the selected file in **File details**. Here, 
 
 ## Find the right copy
 
-Search for `budget` to find names like `Budget.xlsx` and `Renovation budget.xlsx`. Try `"quarterly report" -draft ext:pdf` to find PDFs with that phrase in the filename and exclude drafts. Atlas does not search inside documents.
+Ordinary words match the filename only. To find `Acme\contract.docx`, search for `contract folder:Acme`. With `contract acme`, both words would have to appear in the filename. Atlas does not search inside documents.
+
+| Search | Finds |
+| --- | --- |
+| `budget` or `name:budget` | Filenames containing “budget”, such as `Renovation budget.xlsx` |
+| `contract folder:Acme` | Names containing “contract” where the folder path contains “Acme” |
+| `"quarterly report" -draft ext:pdf` | PDFs with the phrase “quarterly report” in the name, excluding names containing “draft” |
+| `ext:pdf,docx` | Files ending in either extension. `type:pdf` means exactly the same as `ext:pdf` |
+| `size:>=2mb` | Files of at least 2,000,000 bytes |
+| `modified:2026-01-01` | Files changed on January 1, 2026, from midnight up to the next midnight UTC |
+
+Combine filters with spaces. For sizes and dates, use `<`, `<=`, `=`, `>=` or `>` without spaces. Leaving out the comparison means equality. **File details** shows local time when available and also gives UTC. Near midnight, the two dates can differ.
+
+### Bring Atlas forward from another app
+
+The global shortcut is off by default. Open **Settings → Global shortcut → Record shortcut** and press **Ctrl+Shift** with a letter A–Z except **C**, which is reserved for Copy path. For example, try **Ctrl+Shift+J**. Check that Atlas shows **Active**.
+
+While Atlas is running, the shortcut brings its window forward and focuses search. If Windows keeps another window in front, switch to Atlas manually. Closing Atlas releases the shortcut. Atlas tries to register the saved choice again the next time you start it.
+
+If the shortcut is unavailable, record another combination or use **Retry** when offered. To turn it off, choose **Disable shortcut** in the same panel.
+
+### Keyboard shortcuts in Atlas
 
 | Action | Shortcut |
 | --- | --- |
+| Focus the search box | <kbd>Ctrl</kbd> + <kbd>F</kbd> |
 | Reveal the selected file in Explorer | <kbd>Enter</kbd> |
 | Copy its full path | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>C</kbd> |
 | Choose a specific folder | <kbd>Ctrl</kbd> + <kbd>L</kbd> |
