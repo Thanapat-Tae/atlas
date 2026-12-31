@@ -166,7 +166,7 @@ fn ui_3_f4_actual_hint_and_f6_match() {
         let out = render(&mut app, &ctx, 1060., 694., 1., dark);
         let p = Palette::new(dark, false);
         let hint = painted(&out)
-            .find(|t| t.galley.text().contains("fin rep"))
+            .find(|t| t.galley.text() == "Search file and folder names")
             .unwrap_or_else(|| panic!("missing hint"));
         assert!(
             hint.galley
@@ -175,6 +175,15 @@ fn ui_3_f4_actual_hint_and_f6_match() {
                 .iter()
                 .all(|s| s.format.color == p.muted)
         );
+        let narrow = render(&mut app, &ctx, 620., 432., 1., dark);
+        assert!(painted(&narrow).any(|t| {
+            t.galley.text() == "Try contract acme"
+                && t.galley
+                    .job
+                    .sections
+                    .iter()
+                    .all(|s| s.format.color == p.muted)
+        }));
         assert!(painted(&out).any(|t| {
             t.galley.text() == "Annual"
                 && t.galley.job.sections.iter().any(|s| {
