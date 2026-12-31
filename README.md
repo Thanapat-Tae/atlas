@@ -29,6 +29,8 @@ Atlas 0.1.0 shows the full path of the selected file in **File details**. Here, 
 
 ## Get started
 
+**The download above is v0.1.0.** The source on this branch is for v0.2.0. Changes to folder matching, saved results, sign-in and the tray below apply to the 0.2.0 source build.
+
 **Upgrading from RC7?** Close Atlas and privately back up the entire `%LOCALAPPDATA%\AtlasAlpha-v1` folder before launching v0.1.0. RC7 cannot read the new exclusion records. See [upgrade and rollback](https://github.com/Thanapat-Tae/atlas/releases/tag/v0.1.0#upgrade-and-rollback).
 
 1. Download the [Windows 11 x64 portable ZIP](https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0/Atlas-0.1.0-win-x64-portable.zip) and compare its [SHA-256 checksum](https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0/SHA256SUMS.txt) with the output of `Get-FileHash .\Atlas-0.1.0-win-x64-portable.zip` in PowerShell. A working OpenGL driver is required. You don't need an installer or Rust.
@@ -40,11 +42,11 @@ Atlas 0.1.0 shows the full path of the selected file in **File details**. Here, 
 
 ## Find the right copy
 
-Ordinary words match the filename only. To find `Acme\contract.docx`, search for `contract folder:Acme`. With `contract acme`, both words would have to appear in the filename. Atlas does not search inside documents.
+In 0.2.0, type `contract acme` or `acme contract` to find `Acme\contract.docx`. Plain words can match different folders within the selected location. Files matching every word in the filename come first, then mixed matches, then matches entirely in folders. The result is always a file. Quoted phrases, exclusions and `name:` still check filenames. For the v0.1.0 download, use `contract folder:Acme` because plain words match only the filename. Neither version reads document text.
 
 | Search | Finds |
 | --- | --- |
-| `budget` or `name:budget` | Filenames containing “budget”, such as `Renovation budget.xlsx` |
+| `name:budget` | Filenames containing “budget”, such as `Renovation budget.xlsx` |
 | `contract folder:Acme` | Names containing “contract” where the folder path contains “Acme” |
 | `"quarterly report" -draft ext:pdf` | PDFs with the phrase “quarterly report” in the name, excluding names containing “draft” |
 | `ext:pdf,docx` | Files ending in either extension. `type:pdf` means exactly the same as `ext:pdf` |
@@ -57,9 +59,15 @@ Combine filters with spaces. For sizes and dates, use `<`, `<=`, `=`, `>=` or `>
 
 The global shortcut is off by default. Open **Settings → Global shortcut → Record shortcut** and press **Ctrl+Shift** with a letter A–Z except **C**, which is reserved for Copy path. For example, try **Ctrl+Shift+J**. Check that Atlas shows **Active**.
 
-While Atlas is running, the shortcut brings its window forward and focuses search. If Windows keeps another window in front, switch to Atlas manually. Closing Atlas releases the shortcut. Atlas tries to register the saved choice again the next time you start it.
+While Atlas is running, the shortcut brings its window forward and focuses search. If Windows keeps another window in front, switch to Atlas manually. Quitting Atlas releases the shortcut. Atlas tries to register the saved choice again the next time you start it.
 
 If the shortcut is unavailable, record another combination or use **Retry** when offered. To turn it off, choose **Disable shortcut** in the same panel.
+
+### Tray and sign-in in 0.2.0
+
+Closing the window exits Atlas by default. Minimize keeps it on the taskbar. In **Settings → Tray and sign-in**, you can choose to leave Atlas running when you close the window. Use the tray menu to show Atlas, open Settings or choose **Quit Atlas**. Reopening the desktop application asks the current instance to show its window. If Windows keeps another app in front, switch to Atlas manually. The command-line tool works separately.
+
+**Start Atlas when I sign in** opens the window for your account. The tray, sign-in and shortcut are separate choices, all off on first use. Disable sign-in before moving or removing your portable folder. If you have already moved Atlas, check the saved path and choose **Use this copy** only if it identifies the copy you intend to use. Leave any conflicting login entry alone. Quit Atlas before removing the folder.
 
 ### Keyboard shortcuts in Atlas
 
@@ -87,6 +95,8 @@ Open **Locations** to save common folders across restarts. Existing settings tak
 
 In 0.1.0, **This PC** can include folders such as `Projects\Windows` and `Projects\Cache`. Atlas still skips protected paths, reserved system locations, other profiles, links and offline files. **Locations** shows why coverage is partial. A skipped folder counts once, regardless of how many files it contains. The index has size and depth limits.
 
+In 0.2.0, explicitly saved locations can show checked results while a fresh scan catches up with changes made while Atlas was closed. Results are partial until this finishes. Atlas watches for edits and can check a location again if notifications are lost. Press **F5** to rescan manually. Keep an eye on **Locations** if a drive is disconnected or live updates are unavailable.
+
 Results load in batches. Scrolling can pause while Atlas verifies paths. A rescan tries to keep a visible selection in place. If the target changes, check **File details** and select it again before acting.
 
 Exclusions protect the original path and the identified folder if it moves within covered local locations. An older path-only exclusion or a missing identity can pause searches. In **Locations**, use **Confirm this folder** for a path-only record after checking the folder. If it moved, exclude its new location first. Restore a missing folder and rescan. Remove an exclusion only when you intend to allow access.
@@ -97,9 +107,11 @@ Close Atlas before switching versions. Extract each ZIP to a different folder. U
 
 Use one copy of Atlas at a time. Copies share settings and index data under `%LOCALAPPDATA%\AtlasAlpha-v1`. These records can contain filenames, paths and folder identities.
 
+The 0.2.0 source keeps the v0.1.0 location format. A private `previous-settings.v1` copy of the first saved configuration can remain alongside the current preferences. Atlas never restores that copy automatically. The `index-*.v2` files hold disposable names and metadata for saved locations. A damaged snapshot can be rebuilt independently. Search text and temporary locations are never saved in it. Downgrading ignores the new snapshots. Turn off sign-in and tray operation before downgrading and review all permissions.
+
 - **Locked data.** An index lock can delay saving. For a lock at startup or a settings lock, close other copies and restart after the lock clears.
 - **Damaged saved data.** Close other copies and restart first. Use **Settings → Recover saved locations → Reset locations** only if you intend to reset your choices. Restart and select folders again. If recovery is blocked, stop and preserve the records privately.
-- **Forget** removes active locations, exclusions and the index after confirmation. Original files remain. Choose folders manually afterward. Preferences and `retained-` recovery files can survive Forget and program removal.
+- **Forget** removes active locations, exclusions, the index and the previous settings copy after confirmation. Original files remain. Choose folders manually afterward. Preferences and `retained-` recovery files can survive Forget and program removal.
 
 [Report a problem](https://github.com/Thanapat-Tae/atlas/issues) with the Atlas version, Windows version and steps using sample filenames. Keep private paths, clipboard contents, screenshots with personal details, logs and indexes out of public reports.
 

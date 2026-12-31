@@ -1,11 +1,11 @@
 [package]
 name="atlas-desktop"
 build="../scripts/windows-resources.rs"
-version="0.1.0"
+version="0.2.0"
 edition.workspace=true
 rust-version.workspace=true
 publish.workspace=true
 
 [dependencies]
-atlas={path="../atlas",version="=0.1.0"}
+atlas={path="../atlas",version="=0.2.0"}
 eframe={version="=0.38.1",default-features=false,features=["glow","accesskit","default_fonts","system_fonts","clipboard"]}

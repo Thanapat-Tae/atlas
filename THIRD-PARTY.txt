@@ -1,4 +1,4 @@
-Atlas 0.1.0 third-party notices
+Atlas 0.2.0 third-party notices
 accesskit 0.25.2 | MIT OR Apache-2.0 | https://crates.io/crates/accesskit/0.25.2 | 62C7A1E35F56406896D7AA7CA52D0CC0D272AC022B5D2796E7D6905DB8A3636A
 accesskit_consumer 0.39.3 | MIT OR Apache-2.0 | https://crates.io/crates/accesskit_consumer/0.39.3 | 62C7A1E35F56406896D7AA7CA52D0CC0D272AC022B5D2796E7D6905DB8A3636A
 accesskit_windows 0.35.3 | MIT OR Apache-2.0 | https://crates.io/crates/accesskit_windows/0.35.3 | 62C7A1E35F56406896D7AA7CA52D0CC0D272AC022B5D2796E7D6905DB8A3636A
