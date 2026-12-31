@@ -170,6 +170,7 @@ impl Records {
         if desktop_dir()? != dir {
             return Err(invalid());
         }
+        hints::retire(dir, false)?;
         self.retain(dir)
     }
     fn retain(&self, dir: &Path) -> io::Result<()> {

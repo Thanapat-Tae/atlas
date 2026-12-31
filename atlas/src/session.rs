@@ -1,6 +1,7 @@
-//! Private desktop state. Paths on disk never become search hits. Reconcile
-//! against a fresh authorized walk before reusing an unchanged snapshot.
+//! Private desktop records. Disposable snapshots never confer access.
+mod hints;
 use super::{Index, folder, windows};
+pub use hints::Hints;
 use std::{
     fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Write},
@@ -301,6 +302,7 @@ fn owned_index(path: &Path, name: &str) -> io::Result<bool> {
     Ok(true)
 }
 fn purge(dir: &Path) -> io::Result<()> {
+    hints::retire(dir, true)?;
     purge_records(dir, true)
 }
 fn purge_records(dir: &Path, all: bool) -> io::Result<()> {
@@ -558,6 +560,7 @@ pub fn save_locations(dir: &Path, profile: &Profile) -> io::Result<()> {
     if !keep {
         purge_records(dir, false)?;
     }
+    hints::retire(dir, false)?;
     atomic(dir, LOCATIONS, |out| out.write_all(image.as_bytes()))
 }
 #[cfg(test)]

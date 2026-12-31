@@ -84,8 +84,8 @@ use std::{
 pub const MAX_CHARS: usize = 1024;
 pub const MAX_TERMS: usize = 32;
 pub const MAX_RESULTS: usize = 500;
-const MAX_ENTRIES: usize = 1_000_000;
-const MAX_STORAGE: usize = 192 * 1024 * 1024;
+pub const MAX_ENTRIES: usize = 1_000_000;
+pub const MAX_STORAGE: usize = 192 * 1024 * 1024;
 const MAX_DEPTH: usize = 128;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -339,6 +339,24 @@ impl Query {
 struct Entry {
     path: PathBuf,
     name: String,
+    #[cfg(windows)]
+    size: u64,
+    #[cfg(windows)]
+    written: u64,
+}
+impl Entry {
+    fn new(path: PathBuf, name: String, _meta: &fs::Metadata) -> Self {
+        #[cfg(windows)]
+        use std::os::windows::fs::MetadataExt;
+        Self {
+            path,
+            name,
+            #[cfg(windows)]
+            size: _meta.len(),
+            #[cfg(windows)]
+            written: _meta.last_write_time(),
+        }
+    }
 }
 pub struct Index {
     root: PathBuf,
@@ -524,7 +542,7 @@ impl Index {
                     idx.capped = true;
                     break;
                 }
-                idx.entries.push(Entry { path, name });
+                idx.entries.push(Entry::new(path, name, &meta));
             } else {
                 idx.skipped += 1;
             }
@@ -578,6 +596,12 @@ impl Index {
         {
             false
         }
+    }
+    pub fn storage_bytes(&self) -> usize {
+        self.entries
+            .iter()
+            .map(|e| e.path.as_os_str().len() + e.name.capacity() + size_of::<Entry>())
+            .sum()
     }
     pub fn count(&self) -> usize {
         self.entries.len()

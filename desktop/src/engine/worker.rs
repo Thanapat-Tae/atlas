@@ -162,6 +162,8 @@ struct Slot {
     watcher: Option<Watcher>,
     status: String,
     earliest: Instant,
+    reserved: (usize, usize),
+    expanded: bool,
     due: Option<Instant>,
 }
 struct Set {
@@ -169,6 +171,7 @@ struct Set {
     stop: Arc<AtomicBool>,
     slots: Vec<Slot>,
     todo: VecDeque<usize>,
+    hints: Option<session::Hints>,
     waiting: usize,
     browse: Option<Browse>,
     request: Option<(u64, usize)>,
@@ -189,6 +192,8 @@ impl Set {
                 watcher: None,
                 status: "Waiting".into(),
                 earliest: Instant::now(),
+                reserved: (0, 0),
+                expanded: false,
                 due: None,
             })
             .collect();
@@ -197,11 +202,60 @@ impl Set {
             stop: Arc::new(AtomicBool::new(false)),
             slots,
             todo: VecDeque::new(),
+            hints: None,
             waiting: 0,
             browse: None,
             request: None,
             cancel: None,
         }
+    }
+    // Reservations replace the cost of the same slot. Allocate a fair
+    // first pass to outstanding work; then lend unused capacity to capped
+    // roots once. Published snapshots never exceed either global ceiling.
+    fn budget(&self, n: usize, limit: usize) -> (usize, usize) {
+        let mut free = (limit.min(atlas::MAX_ENTRIES), atlas::MAX_STORAGE);
+        for (i, s) in self.slots.iter().enumerate() {
+            if i != n {
+                free.0 = free.0.saturating_sub(s.reserved.0);
+                free.1 = free.1.saturating_sub(s.reserved.1);
+            }
+        }
+        free
+    }
+    fn allocation(&self, n: usize, limit: usize) -> (usize, usize) {
+        let available = self.budget(n, limit);
+        let peers = 1 + self
+            .todo
+            .iter()
+            .filter(|&&i| self.slots[i].snapshot.is_none())
+            .count();
+        let own = self.slots[n].reserved;
+        let share = |free: usize, held: usize| held + free.saturating_sub(held).div_ceil(peers);
+        (share(available.0, own.0), share(available.1, own.1))
+    }
+    fn expand(&mut self, limit: usize) {
+        let free = self.budget(usize::MAX, limit);
+        if free.0 == 0 || free.1 < 64 {
+            return;
+        }
+        let mut ids = Vec::new();
+        for (i, s) in self.slots.iter_mut().enumerate() {
+            if !s.expanded && s.snapshot.as_ref().is_some_and(|idx| idx.capped) {
+                s.expanded = true;
+                ids.push(i);
+            }
+        }
+        self.queue(ids);
+    }
+    fn warm(&mut self, hints: session::Hints, limit: usize) {
+        for n in 0..self.slots.len() {
+            let (max, bytes) = self.budget(n, limit);
+            if let Ok(idx) = hints.load(&self.plan, n, max, bytes) {
+                self.slots[n].reserved = (idx.count(), idx.storage_bytes());
+                self.slots[n].snapshot = Some(idx);
+            }
+        }
+        self.hints = Some(hints);
     }
     fn busy(&self) -> bool {
         !self.todo.is_empty() || self.waiting > 0
@@ -209,7 +263,12 @@ impl Set {
     fn queue(&mut self, ids: impl IntoIterator<Item = usize>) {
         for i in ids {
             if let Some(s) = self.slots.get_mut(i) {
-                s.status = "Indexing".into();
+                s.status = if s.snapshot.is_some() {
+                    "Checking saved results"
+                } else {
+                    "Indexing"
+                }
+                .into();
                 s.due = None;
                 self.todo.push_back(i);
             }
@@ -220,6 +279,7 @@ impl Set {
         for (i, s) in self.slots.iter_mut().enumerate() {
             if s.snapshot.is_some() && !self.plan.valid(i) {
                 s.status = "Unavailable or replaced".into();
+                s.reserved = (0, 0);
                 s.snapshot = None;
                 s.watcher = None;
                 changed = true;
@@ -519,11 +579,34 @@ impl Runner<'_> {
                     notice("Location coverage changed. Checking access."),
                 ));
             }
-            self.set = Some(Set::new(plan));
+            let mut set = Set::new(plan);
+            if self.info.saved
+                && self.info.session.is_empty()
+                && !set.slots.is_empty()
+                && let Some(dir) = &self.cache
+                && let Ok(hints) = session::Hints::bind(dir, &self.info.profile)
+            {
+                set.warm(
+                    hints,
+                    if self.limit {
+                        25_000
+                    } else {
+                        atlas::MAX_ENTRIES
+                    },
+                );
+                if !self.unchanged() {
+                    self.freeze("Saved folder changed. Restart Atlas.");
+                    return;
+                }
+            }
+            self.set = Some(set);
             self.dirty = true;
         }
         let Some(set) = &mut self.set else { return };
         if !set.busy() && !self.paused {
+            for slot in &mut set.slots {
+                slot.expanded = false;
+            }
             set.queue(0..set.slots.len());
             if set.busy() {
                 self.scans += 1;
@@ -884,6 +967,14 @@ impl Runner<'_> {
         let Some(s) = &mut self.set else { return };
         while self.running < 2 && !self.paused {
             let Some(n) = s.todo.pop_front() else { return };
+            let budget = s.allocation(
+                n,
+                if self.limit {
+                    25_000
+                } else {
+                    atlas::MAX_ENTRIES
+                },
+            );
             let Some(slot) = s.slots.get_mut(n) else {
                 continue;
             };
@@ -893,13 +984,14 @@ impl Runner<'_> {
             if !g.drive() && n < 8 && slot.watcher.is_none() {
                 slot.watcher = Watcher::start(&g.path).ok();
             }
-            let limit = if self.limit { 25_000 } else { usize::MAX };
+            slot.reserved = budget;
             let plan = s.plan.clone();
             let token = s.stop.clone();
             let tx = self.tx.clone();
             if std::thread::Builder::new()
                 .spawn(move || {
-                    let result = plan.scan(n, limit, |_| !token.load(Ordering::Acquire));
+                    let result =
+                        plan.scan_budget(n, budget.0, budget.1, |_| !token.load(Ordering::Acquire));
                     let _ = tx.send(Done {
                         stop: token,
                         index: n,
@@ -909,6 +1001,7 @@ impl Runner<'_> {
                 .is_err()
             {
                 slot.status = "Worker unavailable".into();
+                slot.reserved = (0, 0);
                 slot.snapshot = None;
                 self.dirty = true;
                 continue;
@@ -965,16 +1058,30 @@ impl Runner<'_> {
                             }
                         }
                     }
+                    if let Some(h) = &set.hints
+                        && h.store(&set.plan, done.index, &idx).is_err()
+                    {
+                        slot.status.push_str(" · Cache not saved");
+                    }
+                    slot.reserved = (idx.count(), idx.storage_bytes());
                     slot.snapshot = Some(idx);
                 }
                 Err(_) => {
                     slot.snapshot = None;
                     slot.watcher = None;
                     slot.status = "Unavailable".into();
+                    slot.reserved = (0, 0);
                 }
             }
             self.dirty = true;
             notify = true;
+            if !set.busy() {
+                set.expand(if self.limit {
+                    25_000
+                } else {
+                    atlas::MAX_ENTRIES
+                });
+            }
             if !set.busy() {
                 self.core.post(News::Walked);
                 self.next = now + MINUTE;

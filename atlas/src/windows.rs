@@ -337,6 +337,14 @@ pub(crate) struct Stamp {
     written: [u32; 2],
     size: [u32; 2],
 }
+impl Stamp {
+    pub(crate) fn key(&self) -> String {
+        format!(
+            "{:x}-{:x?}-{:x?}-{:x?}-{:x?}",
+            self.serial, self.id, self.created, self.written, self.size
+        )
+    }
+}
 pub(crate) fn stamp(file: &File) -> io::Result<Stamp> {
     let mut info = Info::default();
     // SAFETY: the borrowed file owns the handle and Info is the Windows ABI.

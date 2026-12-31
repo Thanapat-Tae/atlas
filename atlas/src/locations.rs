@@ -378,7 +378,7 @@ impl Plan {
             folder(path).is_ok() && windows::identity(path).is_ok_and(|current| &current == id)
         })
     }
-    fn allows(&self, root: &Grant, p: &Path) -> bool {
+    pub(crate) fn allows(&self, root: &Grant, p: &Path) -> bool {
         if !under(p, &root.path) || self.excluded.iter().any(|x| under(p, x)) {
             return false;
         }
@@ -439,16 +439,25 @@ impl Plan {
         limit: usize,
         keep: impl FnMut(usize) -> bool,
     ) -> io::Result<Index> {
+        let count = self.roots.len().max(1);
+        let share = |total: usize| total / count + usize::from(n < total % count);
+        self.scan_budget(n, share(MAX_ENTRIES.min(limit)), share(MAX_STORAGE), keep)
+    }
+    pub fn scan_budget(
+        &self,
+        n: usize,
+        limit: usize,
+        bytes: usize,
+        keep: impl FnMut(usize) -> bool,
+    ) -> io::Result<Index> {
         let g = self.roots.get(n).ok_or_else(denied)?;
         if !self.valid(n) {
             return Err(denied());
         }
-        let count = self.roots.len().max(1);
-        let share = |total: usize| total / count + usize::from(n < total % count);
         let idx = Index::walk_filtered(
             &g.path,
-            share(MAX_ENTRIES.min(limit)),
-            share(MAX_STORAGE),
+            limit.min(MAX_ENTRIES),
+            bytes.min(MAX_STORAGE),
             MAX_DEPTH,
             keep,
             |p| self.allows(g, p),

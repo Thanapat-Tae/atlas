@@ -487,3 +487,98 @@ fn scope_guard_restore_does_not_renew_expired_or_disabled_roots() -> io::Result<
         Ok(())
     })
 }
+
+#[test]
+fn saved_hints_are_checked_before_catchup() -> io::Result<()> {
+    trial("checkhint", |t| {
+        t.a.configure(Edit::Add(t.docs.clone()));
+        t.settle()?;
+        t.type_alpha()?;
+        let path = t.cache.join("index-00.v2");
+        assert!(path.is_file());
+        let settings = fs::read(t.cache.join("locations.v1"))?;
+        t.r.set = None;
+        t.r.restore();
+        let set = t.r.set.as_mut().ok_or_else(denied)?;
+        assert!(set.busy());
+        let p = set.page("alpha", || false).ok_or_else(denied)?;
+        assert_eq!(p.hits.len(), 1);
+        assert!(p.status.contains("Partial"));
+        assert!(set.authorize(&p.hits[0]));
+        assert_eq!(fs::read(t.cache.join("previous-settings.v1"))?, settings);
+        t.settle()?;
+        t.r.set = None;
+        let old = t.docs.join("alpha Documents ไทย 文.txt");
+        fs::rename(&old, t.docs.join("alpha new.txt"))?;
+        fs::write(t.docs.join("alpha added.txt"), [])?;
+        t.r.restore();
+        let set = t.r.set.as_mut().ok_or_else(denied)?;
+        assert!(!set.authorize(&p.hits[0]));
+        assert!(
+            set.page("alpha", || false)
+                .ok_or_else(denied)?
+                .hits
+                .is_empty()
+        );
+        t.settle()?;
+        assert_eq!(t.a.page.hits.len(), 2);
+        fs::write(&path, b"invalid")?;
+        t.restart()?;
+        assert_eq!(t.a.page.hits.len(), 2);
+        assert!(!t.r.info.recovery);
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)?;
+        t.restart()?;
+        assert_eq!(t.a.page.hits.len(), 2);
+        drop(lock);
+        assert_eq!(fs::read(t.cache.join("locations.v1"))?, settings);
+        assert!(!t.r.info.fresh);
+        Ok(())
+    })
+}
+
+#[test]
+fn uneven_locations_lend_unused_capacity_without_breaking_caps() -> io::Result<()> {
+    trial("lend", |t| {
+        let policy = t.r.policy.as_ref().ok_or_else(denied)?;
+        let mut p = Profile {
+            mode: Mode::Everywhere,
+            ..Profile::default()
+        };
+        for n in 0..6 {
+            let dir = t.docs.join(format!("share{n}"));
+            fs::create_dir(&dir)?;
+            p.add(policy.grant(&dir, "Folder")?)?;
+            for i in 0..if n == 0 { 47 } else { 1 } {
+                fs::write(dir.join(format!("{i}.txt")), [])?;
+            }
+        }
+        for limit in [52, 42] {
+            let mut set = Set::new(policy.plan(&p, &Default::default()));
+            set.queue(0..6);
+            let mut calls = [0; 6];
+            while let Some(n) = set.todo.pop_front() {
+                calls[n] += 1;
+                let (max, bytes) = set.allocation(n, limit);
+                let idx = set.plan.scan_budget(n, max, bytes, |_| true)?;
+                let cost = (idx.count(), idx.storage_bytes());
+                set.slots[n].reserved = cost;
+                set.slots[n].snapshot = Some(idx);
+                assert!(set.slots.iter().map(|s| s.reserved.0).sum::<usize>() <= limit);
+                assert!(
+                    set.slots.iter().map(|s| s.reserved.1).sum::<usize>() <= atlas::MAX_STORAGE
+                );
+                if !set.busy() {
+                    set.expand(limit);
+                }
+            }
+            assert_eq!(calls, [2, 1, 1, 1, 1, 1]);
+            let first = set.slots[0].snapshot.as_ref().ok_or_else(denied)?;
+            assert_eq!(first.count(), limit - 5);
+            assert_eq!(first.capped, limit < 52);
+        }
+        Ok(())
+    })
+}

@@ -149,3 +149,81 @@ fn scope_guard_upgrade_requires_explicit_binding() -> io::Result<()> {
     assert_eq!(policy.plan(&confirmed, &Catalog::default()).roots.len(), 1);
     fs::remove_dir_all(top)
 }
+
+#[test]
+fn sidecar_cuts_keep_v1_readable_and_never_restore_permissions() -> io::Result<()> {
+    use crate::locations::Policy;
+    let top = std::env::temp_dir().join(format!("atlas-v2-cuts-{}", std::process::id()));
+    fs::create_dir(&top)?;
+    let users = top.join("Users");
+    let me = users.join("Tester");
+    let dir = me.join("AtlasAlpha-v1");
+    let docs = me.join("Documents");
+    fs::create_dir_all(&dir)?;
+    fs::create_dir_all(&docs)?;
+    fs::write(docs.join("item.txt"), [])?;
+    let policy = Policy::new(dir.clone(), users, me, vec![])?;
+    let mut saved = Profile {
+        mode: Mode::Everywhere,
+        ..Profile::default()
+    };
+    saved.add(policy.grant(&docs, "Folder")?)?;
+    let bytes = encode_locations(&saved)?;
+    fs::write(dir.join(LOCATIONS), &bytes)?;
+    let plan = policy.plan(&saved, &Default::default());
+    let idx = plan.scan(0, 50, |_| true)?;
+    CUTS.set(Some(Vec::new()));
+    let h = Hints::bind(&dir, &saved)?;
+    h.store(&plan, 0, &idx)?;
+    let stages = CUTS.take().ok_or_else(invalid)?;
+    assert_eq!(stages.len(), 6);
+    for (i, (_, files)) in stages.into_iter().enumerate() {
+        let replay = top.join(i.to_string()).join("AtlasAlpha-v1");
+        fs::create_dir_all(&replay)?;
+        for (name, data) in files {
+            fs::write(replay.join(name), data)?
+        }
+        assert_eq!(
+            Records::inspect(&replay)?.resume(&replay)?,
+            Some(saved.clone())
+        );
+        // Replaying a copy also changes the location record's generation.
+        let read = Hints::bind(&replay, &saved);
+        // A draft created by the same PID must never be clobbered. Simulate
+        // a restart under a different PID by retaining its old draft name.
+        if read.is_err()
+            || replay
+                .join(format!("index-00.v2.{}.pending", std::process::id()))
+                .exists()
+        {
+            for e in fs::read_dir(&replay)? {
+                let e = e?;
+                let name = e.file_name();
+                if let Some(base) = name
+                    .to_str()
+                    .and_then(|v| v.strip_suffix(&format!(".{}.pending", std::process::id())))
+                {
+                    fs::rename(e.path(), replay.join(format!("{base}.0.pending")))?;
+                }
+            }
+        }
+        let new = Hints::bind(&replay, &saved)?;
+        assert!(new.load(&plan, 0, 50, 10000).is_err());
+        new.store(&plan, 0, &idx)?;
+        assert_eq!(new.load(&plan, 0, 50, 10000)?.count(), 1);
+        // The previous build still sees precisely the original settings.
+        assert_eq!(read_locations(&replay.join(LOCATIONS))?, saved);
+        assert_eq!(
+            fs::read_to_string(replay.join("previous-settings.v1"))?,
+            bytes
+        );
+        save_locations(&replay, &Profile::default())?;
+        assert!(new.load(&plan, 0, 50, 10000).is_err());
+        assert_eq!(load_locations(&replay)?, Some(Profile::default()));
+        assert!(!replay.join("index-00.v2").exists());
+        purge(&replay)?;
+        assert!(!replay.join("previous-settings.v1").exists());
+        assert!(load_locations(&replay)?.is_none());
+    }
+    fs::remove_dir_all(top)
+}
