@@ -1,0 +1,1199 @@
+#[cfg(test)]
+#[path = "reliability.rs"]
+mod reliability;
+#[cfg(test)]
+#[path = "typing.rs"]
+mod typing;
+use super::*;
+use atlas::locations::{Catalog, Grant, Mode, Plan, Policy, Profile, same, under};
+use std::{collections::VecDeque, io, path::Path};
+
+#[derive(Clone, Default)]
+pub struct Overview {
+    pub profile: Profile,
+    pub catalog: Catalog,
+    pub saved: bool,
+    // Only the worker can establish freshness. Session grants must never be
+    // the starting point for a persistent edit.
+    pub fresh: bool,
+    pub session: Vec<Grant>,
+    pub recovery: bool,
+    pub coverage: Vec<(PathBuf, String)>,
+    pub scanning: bool,
+    pub error: String,
+}
+impl Overview {
+    pub fn root(&self) -> PathBuf {
+        self.session
+            .first()
+            .or_else(|| self.profile.selected().next())
+            .map(|g| g.path.clone())
+            .unwrap_or_default()
+    }
+    pub fn count(&self) -> usize {
+        self.session.len() + self.profile.selected().count()
+    }
+}
+pub enum Edit {
+    Common(Vec<Grant>),
+    Mode(Mode),
+    Add(PathBuf),
+    Include(Grant),
+    Toggle(Grant),
+    Remove(Grant),
+    Exclude(PathBuf),
+    Restore(PathBuf),
+    #[cfg(test)]
+    TestRoots(Vec<PathBuf>),
+}
+fn denied() -> io::Error {
+    io::ErrorKind::PermissionDenied.into()
+}
+impl Overview {
+    fn change(&self, policy: &Policy, edit: Edit) -> io::Result<Profile> {
+        let mut p = self.profile.clone();
+        match edit {
+            Edit::Mode(m) => p.mode = m,
+            Edit::Common(roots) => {
+                if roots.is_empty() || roots != self.catalog.common {
+                    return Err(denied());
+                }
+                for v in roots {
+                    if p.excluded.iter().any(|path| under(&v.path, path)) {
+                        continue;
+                    }
+                    p.add(v)?
+                }
+                p.mode = Mode::Everywhere;
+            }
+            Edit::Add(path) => {
+                let g = policy.grant(&path, "Folder")?;
+                p.add(g)?;
+                p.mode = Mode::Everywhere;
+            }
+            Edit::Include(mut g) => {
+                if g.drive() {
+                    if !self.catalog.drives.contains(&g) {
+                        return Err(denied());
+                    }
+                    p.mode = Mode::Pc;
+                } else {
+                    if !self.catalog.common.contains(&g) {
+                        return Err(denied());
+                    }
+                    p.mode = Mode::Everywhere;
+                }
+                g.enabled = true;
+                p.add(g)?;
+            }
+            Edit::Toggle(g) => {
+                let found = p
+                    .locations
+                    .iter_mut()
+                    .find(|v| **v == g)
+                    .ok_or_else(denied)?;
+                found.enabled = !found.enabled;
+                if !found.enabled && p.specific.as_ref().is_some_and(|s| under(&s.path, &g.path)) {
+                    p.specific = None
+                }
+            }
+            Edit::Remove(g) => {
+                let n = p
+                    .locations
+                    .iter()
+                    .position(|v| *v == g)
+                    .ok_or_else(denied)?;
+                p.locations.remove(n);
+                if p.specific.as_ref().is_some_and(|s| under(&s.path, &g.path)) {
+                    p.specific = None
+                }
+                // Removing a child must not silently re-enable it via an ancestor.
+                if !g.drive()
+                    && p.locations.iter().any(|v| under(&g.path, &v.path))
+                    && !p.excluded.iter().any(|v| same(v, &g.path))
+                {
+                    p.excluded.push(g.path);
+                }
+            }
+            Edit::Exclude(path) => p.exclude(&policy.grant(&path, "Folder")?.path)?,
+            Edit::Restore(path) => {
+                let n = p
+                    .excluded
+                    .iter()
+                    .position(|v| *v == path)
+                    .ok_or_else(denied)?;
+                p.excluded.remove(n);
+            }
+            #[cfg(test)]
+            Edit::TestRoots(dirs) => {
+                for d in dirs {
+                    p.add(policy.grant(&d, "Folder")?)?
+                }
+                p.mode = Mode::Everywhere;
+            }
+        }
+        Ok(p)
+    }
+}
+struct Done {
+    stop: Arc<AtomicBool>,
+    index: usize,
+    result: io::Result<Index>,
+}
+struct Slot {
+    snapshot: Option<Index>,
+    watcher: Option<Watcher>,
+    status: String,
+    earliest: Instant,
+    due: Option<Instant>,
+}
+struct Set {
+    plan: Arc<Plan>,
+    stop: Arc<AtomicBool>,
+    slots: Vec<Slot>,
+    todo: VecDeque<usize>,
+    waiting: usize,
+    browse: Option<Browse>,
+    request: Option<(u64, usize)>,
+    cancel: Option<Arc<AtomicBool>>,
+}
+impl Drop for Set {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release)
+    }
+}
+impl Set {
+    fn new(plan: Plan) -> Self {
+        let slots = plan
+            .roots
+            .iter()
+            .map(|_| Slot {
+                snapshot: None,
+                watcher: None,
+                status: "Waiting".into(),
+                earliest: Instant::now(),
+                due: None,
+            })
+            .collect();
+        Self {
+            plan: Arc::new(plan),
+            stop: Arc::new(AtomicBool::new(false)),
+            slots,
+            todo: VecDeque::new(),
+            waiting: 0,
+            browse: None,
+            request: None,
+            cancel: None,
+        }
+    }
+    fn busy(&self) -> bool {
+        !self.todo.is_empty() || self.waiting > 0
+    }
+    fn queue(&mut self, ids: impl IntoIterator<Item = usize>) {
+        for i in ids {
+            if let Some(s) = self.slots.get_mut(i) {
+                s.status = "Indexing".into();
+                s.due = None;
+                self.todo.push_back(i);
+            }
+        }
+    }
+    fn invalidate(&mut self) -> bool {
+        let mut changed = false;
+        for (i, s) in self.slots.iter_mut().enumerate() {
+            if s.snapshot.is_some() && !self.plan.valid(i) {
+                s.status = "Unavailable or replaced".into();
+                s.snapshot = None;
+                s.watcher = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+    fn authorize(&self, hit: &Hit) -> bool {
+        self.slots.iter().enumerate().any(|(i, s)| {
+            s.snapshot
+                .as_ref()
+                .is_some_and(|idx| self.plan.contains(i, idx, &hit.path))
+        }) && verified(hit)
+    }
+    fn summarize(&self, info: &mut Overview) {
+        info.scanning = self.busy();
+        info.coverage = self
+            .slots
+            .iter()
+            .zip(&self.plan.roots)
+            .map(|(s, g)| (g.path.clone(), s.status.clone()))
+            .chain(
+                self.plan
+                    .blocked
+                    .iter()
+                    .map(|(p, s)| (p.clone(), s.to_string())),
+            )
+            .collect();
+    }
+    fn page(&mut self, q: &str, stop: impl Fn() -> bool + Sync) -> Option<Page> {
+        let offset = self.request.take().map(|(_, n)| n);
+        let indexes: Vec<_> = self
+            .slots
+            .iter()
+            .filter_map(|s| s.snapshot.as_ref())
+            .collect();
+        let complete = indexes.len();
+        let total = self.slots.len() + self.plan.blocked.len();
+        let mut page = if complete == 0 {
+            if self.busy() {
+                return None;
+            }
+            notice("Folder unavailable or excluded. Open Locations to review access.")
+        } else {
+            if let Some(offset) = offset
+                && let Some(browse) = self.browse.as_mut()
+                && let Some(page) = browse.fetch(&indexes, offset, &stop)
+            {
+                page
+            } else {
+                if stop() {
+                    return None;
+                }
+                describe(&mut self.browse, &indexes, q, &stop)
+                    .or_else(|| (!stop()).then(|| notice("Results changed. Rescan to refresh.")))?
+            }
+        };
+        if self.busy() || complete != total {
+            page.status = page
+                .status
+                .replacen(" matches", " shown", 1)
+                .replacen(" match", " shown", 1);
+            page.status.push_str(&format!(
+                "   ·   Partial · {complete}/{total} ready · {}",
+                if self.busy() {
+                    "Indexing"
+                } else {
+                    "Unavailable or excluded"
+                }
+            ));
+        }
+        Some(page)
+    }
+    fn poll(&mut self, now: Instant) -> Vec<usize> {
+        let mut dirty = Vec::new();
+        for (i, s) in self.slots.iter_mut().enumerate() {
+            if let Some(w) = s.watcher.as_mut() {
+                let event = w.wait(0);
+                if !matches!(event, Ok(false)) {
+                    if event.is_err() {
+                        s.watcher = None;
+                    }
+                    s.due
+                        .get_or_insert((now + Duration::from_millis(180)).max(s.earliest));
+                }
+            }
+            if s.due.is_some_and(|t| t <= now) {
+                dirty.push(i)
+            }
+        }
+        dirty
+    }
+}
+
+// Two scans across the entire desktop, including any cancelled job still
+// unwinding. Each owns its budget share and can complete independently.
+struct Runner<'a> {
+    core: &'a Core,
+    cache: Option<PathBuf>,
+    records: Option<session::Records>,
+    policy: Option<Policy>,
+    info: Overview,
+    set: Option<Set>,
+    limit: bool,
+    paused: bool,
+    dirty: bool,
+    last: u64,
+    scans: usize,
+    next: Instant,
+    running: usize,
+    tx: SyncSender<Done>,
+    rx: Receiver<Done>,
+}
+#[cfg(test)]
+#[path = "refusal.rs"]
+mod refusal;
+impl Core {
+    pub(super) fn run(self, commands: Receiver<Option<Action>>) {
+        let cache = session::desktop_dir().ok();
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut runner = Runner {
+            core: &self,
+            cache,
+            records: None,
+            policy: None,
+            info: Overview::default(),
+            set: None,
+            limit: false,
+            paused: false,
+            dirty: false,
+            last: 0,
+            scans: 0,
+            next: Instant::now() + MINUTE,
+            running: 0,
+            tx,
+            rx,
+        };
+        runner.restore();
+        loop {
+            let delay = if runner.running > 0 {
+                Duration::from_millis(8)
+            } else if runner.set.is_some() {
+                Duration::from_millis(150)
+            } else {
+                MINUTE
+            };
+            match commands.recv_timeout(delay) {
+                Err(RecvTimeoutError::Disconnected) => return,
+                Ok(None) => self.notified.store(false, Ordering::Release),
+                Ok(Some(a)) => runner.command(a),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if self.pending.load(Ordering::SeqCst) == 0 {
+                runner.update()
+            }
+        }
+    }
+}
+#[cfg(not(test))]
+fn discover(cache: &Path) -> io::Result<(Policy, Catalog)> {
+    Policy::discover(cache)
+}
+#[cfg(test)]
+fn discover(cache: &Path) -> io::Result<(Policy, Catalog)> {
+    // Synthetic profiles only. Tests never query the host's known folders or drives.
+    let me = cache.parent().ok_or_else(denied)?.to_owned();
+    let users = me.parent().ok_or_else(denied)?.to_owned();
+    // Keep the fixture outside the test profile tree.
+    Ok((
+        Policy::new(cache.to_owned(), users, me, vec![])?,
+        Catalog::default(),
+    ))
+}
+impl Runner<'_> {
+    fn restore(&mut self) {
+        let Some(dir) = &self.cache else {
+            self.fail("Private storage unavailable. Restore local app data and retry.");
+            return;
+        };
+        if let Ok(mode) = session::preference(dir) {
+            self.core.post(News::Theme(mode));
+        }
+        let Ok((policy, catalog)) = discover(dir) else {
+            self.fail("Cannot verify local folders. Check profile access and rescan.");
+            return;
+        };
+        self.policy = Some(policy);
+        self.info.catalog = catalog;
+        self.records = session::Records::inspect(dir).ok();
+        let state = self
+            .records
+            .as_mut()
+            .ok_or_else(denied)
+            .and_then(|r| r.resume(dir));
+        if !self.unchanged() {
+            self.freeze("Saved data changed or is unsafe. Close other copies and restart.");
+            return;
+        }
+        self.info.fresh = false;
+        self.info.session.clear();
+        match state {
+            Ok(Some(profile)) => {
+                self.info.profile = profile;
+                self.info.saved = true;
+                self.begin(true);
+            }
+            Ok(None) => {
+                self.info.saved = false;
+                self.info.fresh = session::pristine(dir, false);
+                self.announce();
+                self.core
+                    .state(if self.info.fresh && !self.info.catalog.common.is_empty() {
+                        "Type to search · This session only"
+                    } else {
+                        "Choose locations to begin"
+                    });
+            }
+            Err(_) => {
+                self.info.saved = true;
+                self.info.recovery = true;
+                self.fail("Damaged saved data. Open Settings and choose Recover saved locations.");
+            }
+        }
+    }
+    fn unchanged(&self) -> bool {
+        self.cache
+            .as_ref()
+            .zip(self.records.as_ref())
+            .is_some_and(|(dir, r)| {
+                if self.info.profile.mode == Mode::Specific
+                    && self.info.profile.excluded.is_empty()
+                    && !self.info.recovery
+                {
+                    r.check_live(dir).is_ok()
+                } else {
+                    r.check(dir).is_ok()
+                }
+            })
+    }
+    fn freeze(&mut self, message: &str) {
+        self.set = None;
+        self.records = None;
+        self.info.session.clear();
+        self.info.fresh = false;
+        self.info.profile = Profile::default();
+        self.info.saved = false;
+        self.info.recovery = false;
+        self.core.post(News::Scope(PathBuf::new()));
+        self.fail(message);
+    }
+    fn announce(&mut self) {
+        if let Some(set) = &self.set {
+            set.summarize(&mut self.info);
+        } else {
+            self.info.scanning = false;
+            self.info.coverage.clear();
+        }
+        self.core.post(News::Locations(Box::new(self.info.clone())));
+    }
+    fn fail(&mut self, msg: &str) {
+        self.info.error = msg.into();
+        self.announce();
+        self.core.state(msg);
+    }
+    fn begin(&mut self, changed: bool) {
+        if changed {
+            self.core.post(News::Scope(self.info.root()));
+            self.set = None;
+        }
+        if self.info.recovery || self.records.is_none() {
+            return;
+        }
+        self.next = Instant::now() + MINUTE;
+        let Some(policy) = &self.policy else { return };
+        let plan = if self.info.session.is_empty() {
+            policy.plan(&self.info.profile, &self.info.catalog)
+        } else {
+            let transient = Profile {
+                locations: self.info.session.clone(),
+                excluded: self.info.profile.excluded.clone(),
+                mode: Mode::Everywhere,
+                ..Profile::default()
+            };
+            policy.plan(&transient, &self.info.catalog)
+        };
+        if self
+            .set
+            .as_ref()
+            .is_none_or(|s| s.plan.roots != plan.roots || s.plan.blocked != plan.blocked)
+        {
+            if self.set.is_some() {
+                self.core.post(News::View(
+                    self.core.rev.load(Ordering::Acquire),
+                    notice("Location coverage changed. Checking access."),
+                ));
+            }
+            self.set = Some(Set::new(plan));
+            self.dirty = true;
+        }
+        let Some(set) = &mut self.set else { return };
+        if !set.busy() && !self.paused {
+            set.queue(0..set.slots.len());
+            if set.busy() {
+                self.scans += 1;
+                self.core.post(News::Scan(self.scans));
+            }
+        }
+        if set.slots.is_empty() {
+            self.core.state(if self.info.count() == 0 {
+                "No active locations. Choose Locations to add a folder."
+            } else {
+                "Folder unavailable or excluded. Review Locations."
+            });
+        }
+        self.announce();
+    }
+    // A proposal invalidates the displayed revision, not the authorized scan.
+    // Publish a fresh page through update's normal access and revision checks.
+    fn refuse(&mut self, action: &str, reason: &str) {
+        self.dirty = true;
+        self.fail(&format!("{action} refused. {reason}"));
+    }
+
+    fn apply(&mut self, action: &str, profile: io::Result<Profile>) {
+        let profile = match profile {
+            Ok(p) if p.excluded.len() <= atlas::locations::MAX_LOCATIONS => p,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return self.refuse(
+                    action,
+                    "Folder missing. Check the path or choose another folder.",
+                );
+            }
+            _ => {
+                return self.refuse(
+                    action,
+                    "Use an accessible local folder outside other profiles and exclusions. Check the 32-location limit.",
+                );
+            }
+        };
+        if self
+            .cache
+            .as_ref()
+            .is_none_or(|d| session::save_locations(d, &profile).is_err())
+        {
+            self.freeze("Unable to save locations. Check storage and restart Atlas.");
+            return;
+        }
+        self.records = self
+            .cache
+            .as_ref()
+            .and_then(|d| session::Records::inspect(d).ok());
+        if !self.unchanged()
+            || !self.cache.as_ref().is_some_and(|d| {
+                session::load_locations(d).is_ok_and(|v| v.as_ref() == Some(&profile))
+            })
+        {
+            self.freeze("Unable to verify saved locations. Restart Atlas.");
+            return;
+        }
+        self.info.saved = true;
+        // Saving only an exclusion must never promote a transient grant.
+        // Keep the original identities and narrow them. Discovery cannot
+        // silently add new roots to the session.
+        if profile.locations.is_empty()
+            && profile.specific.is_none()
+            && profile.excluded.len() > self.info.profile.excluded.len()
+        {
+            self.info
+                .session
+                .retain(|g| !profile.excluded.iter().any(|p| under(&g.path, p)));
+        } else {
+            self.info.session.clear();
+        }
+        self.info.fresh = false;
+        self.info.error.clear();
+        self.info.profile = profile;
+        self.paused = false;
+        self.begin(true);
+    }
+    fn command(&mut self, action: Action) {
+        if matches!(
+            action,
+            Action::Folder(_) | Action::Configure(_) | Action::Forget(_)
+        ) {
+            if self.core.pending.fetch_sub(1, Ordering::SeqCst) > 1 {
+                return;
+            }
+        } else if self.core.pending.load(Ordering::SeqCst) > 0
+            && !matches!(action, Action::Preference(_))
+        {
+            return;
+        }
+        if matches!(
+            action,
+            Action::StartSession
+                | Action::Folder(_)
+                | Action::Configure(_)
+                | Action::Forget(_)
+                | Action::Fetch { .. }
+                | Action::Open(..)
+                | Action::Refresh
+                | Action::Limit(_)
+                | Action::Pause(false)
+        ) {
+            if !self.unchanged() {
+                self.freeze("Saved folder changed or unsafe. Close other copies and restart.");
+                return;
+            }
+            if self.info.recovery && !matches!(action, Action::Forget(_)) {
+                self.fail("Damaged saved data. Open Settings and choose Recover saved locations.");
+                return;
+            }
+        }
+        match action {
+            Action::StartSession => {
+                // Discovery is a proposal. Require a live edit and recheck the
+                // committed state before starting the existing bounded walkers.
+                if !self.info.fresh
+                    || self.paused
+                    || self.info.saved
+                    || self.info.catalog.common.is_empty()
+                    || !self.core.query.lock().is_ok_and(|q| !q.trim().is_empty())
+                    || self.core.pending.load(Ordering::SeqCst) != 0
+                {
+                    return;
+                }
+                self.info.fresh = false;
+                if !self
+                    .cache
+                    .as_deref()
+                    .is_some_and(|dir| session::pristine(dir, true))
+                {
+                    self.freeze("Saved folder changed. Restart Atlas.");
+                    return;
+                }
+                self.info.session = self.info.catalog.common.clone();
+                self.info.error.clear();
+                self.begin(true);
+            }
+            Action::Folder(path) => {
+                if self
+                    .cache
+                    .as_ref()
+                    .is_some_and(|d| session::overlaps(&path, d))
+                {
+                    self.refuse(
+                        "Choose folder",
+                        "CACHE_INSIDE_SCOPE · Choose a narrower folder outside Atlas data.",
+                    );
+                    return;
+                }
+                let result = self.policy.as_ref().ok_or_else(denied).and_then(|policy| {
+                    let g = policy.grant(&path, "Folder")?;
+                    if self.info.profile.excluded.iter().any(|p| under(&g.path, p)) {
+                        return Err(denied());
+                    }
+                    Ok(Profile {
+                        specific: Some(g),
+                        mode: Mode::Specific,
+                        ..self.info.profile.clone()
+                    })
+                });
+                self.apply("Choose folder", result)
+            }
+            Action::Configure(edit) => {
+                let action = match &edit {
+                    Edit::Add(_) => "Add folder",
+                    Edit::Exclude(_) => "Exclude folder",
+                    _ => "Location change",
+                };
+                if let Edit::Add(path) | Edit::Exclude(path) = &edit
+                    && self
+                        .cache
+                        .as_ref()
+                        .is_some_and(|d| session::overlaps(path, d))
+                {
+                    return self.refuse(action, "Overlaps Atlas data. Choose a narrower folder.");
+                }
+                let result = self
+                    .policy
+                    .as_ref()
+                    .ok_or_else(denied)
+                    .and_then(|p| self.info.change(p, edit));
+                self.apply(action, result)
+            }
+            Action::Preference(mode) => {
+                if self
+                    .cache
+                    .as_ref()
+                    .is_none_or(|d| session::set_preference(d, mode).is_err())
+                {
+                    self.core.state("Appearance changed for this session only.");
+                }
+            }
+            Action::Forget(expected) => {
+                if expected != self.info.root()
+                    || (!self.info.saved && self.info.session.is_empty())
+                {
+                    self.core.state(
+                        "Saved folder changed or unavailable. Check the folder and try again.",
+                    );
+                    return;
+                }
+                // Reject a stale confirmation if another instance has changed the preference.
+                let Some(dir) = self.cache.as_ref() else {
+                    self.core.state("Unable to remove saved locations.");
+                    return;
+                };
+                let recovering = self.info.recovery;
+                let result = if recovering {
+                    self.records
+                        .as_ref()
+                        .ok_or_else(denied)
+                        .and_then(|r| r.recover(dir))
+                } else if session::load_locations(dir)
+                    .is_ok_and(|p| p.as_ref() == self.info.saved.then_some(&self.info.profile))
+                    && self.unchanged()
+                {
+                    self.records
+                        .as_ref()
+                        .ok_or_else(denied)
+                        .and_then(|r| r.forget_search(dir))
+                } else {
+                    Err(denied())
+                };
+                if result.is_err() {
+                    self.freeze("Unable to remove saved data. Records may remain. Close other copies and restart.");
+                    return;
+                }
+                self.set = None;
+                self.records = session::Records::inspect(dir).ok();
+                self.info.recovery = false;
+                self.info.fresh = false;
+                self.info.session.clear();
+                self.info.profile = Profile::default();
+                self.info.saved = false;
+                self.info.error.clear();
+                self.paused = false;
+                self.core.post(News::Forgotten);
+                self.announce();
+                self.core.state(if recovering{
+                    "Locations reset. Previous records retained in AtlasAlpha-v1. Choose folders to begin."
+                }else{"Folder forgotten · All locations removed. Choose folders to begin."});
+            }
+            Action::Limit(on) => {
+                self.limit = on;
+                self.set = None;
+                self.begin(true);
+            }
+            Action::Pause(on) => {
+                self.paused = on;
+                if on {
+                    if let Some(s) = &mut self.set {
+                        s.stop.store(true, Ordering::Release);
+                        s.stop = Arc::new(AtomicBool::new(false));
+                        s.todo.clear();
+                        s.waiting = 0;
+                        for v in &mut s.slots {
+                            v.watcher = None;
+                            v.status = "Paused".into();
+                        }
+                    }
+                    self.announce();
+                    self.core
+                        .state("Paused · Results may be stale. Resume to refresh.");
+                } else {
+                    self.begin(false);
+                }
+            }
+            Action::Refresh => {
+                if self.set.is_some() {
+                    self.info.error.clear();
+                }
+                if self.policy.is_none() {
+                    self.restore()
+                } else if !self.paused {
+                    self.reconcile()
+                }
+            }
+            Action::Fetch {
+                revision,
+                generation,
+                offset,
+                cancel,
+            } => {
+                if let Some(s) = &mut self.set
+                    && self.last == revision
+                    && s.browse
+                        .as_ref()
+                        .is_some_and(|b| b.generation == generation && offset <= b.cursor.shown())
+                {
+                    s.request = Some((revision, offset));
+                    s.cancel = Some(cancel);
+                }
+            }
+            Action::Open(hit, copy, rev) => {
+                if rev != self.core.rev.load(Ordering::Acquire) {
+                    return;
+                }
+                if self.set.as_ref().is_some_and(|s| s.authorize(&hit))
+                    && self.core.pending.load(Ordering::SeqCst) == 0
+                {
+                    // Authorization itself may have waited on the filesystem.
+                    if rev != self.core.rev.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if copy && hit.path.to_str().is_none() {
+                        self.core
+                            .state("This path cannot be copied as text. Use Show in Explorer.")
+                    } else if copy {
+                        self.core.post(News::Copy(rev, copy_path(&hit)))
+                    } else if !reveal(&hit.path) {
+                        self.core.state("Could not open Explorer. Try Copy path.")
+                    }
+                } else {
+                    self.core
+                        .state("Stale or inaccessible result. Rescan to refresh.");
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+    fn reconcile(&mut self) {
+        if !self.unchanged() {
+            self.freeze("Saved folder changed. Restart Atlas.");
+            return;
+        }
+        if let Some(dir) = &self.cache {
+            match discover(dir) {
+                Ok((policy, catalog)) => {
+                    self.info.catalog = catalog;
+                    self.policy = Some(policy);
+                }
+                Err(_) => {
+                    self.set = None;
+                    self.policy = None;
+                    self.core.post(News::Scope(PathBuf::new()));
+                    self.fail("Location verification failed. Check profile access and rescan.");
+                    return;
+                }
+            }
+        }
+        self.begin(false);
+    }
+    fn launch(&mut self) {
+        let Some(s) = &mut self.set else { return };
+        while self.running < 2 && !self.paused {
+            let Some(n) = s.todo.pop_front() else { return };
+            let Some(slot) = s.slots.get_mut(n) else {
+                continue;
+            };
+            let Some(g) = s.plan.roots.get(n) else {
+                continue;
+            };
+            if !g.drive() && n < 8 && slot.watcher.is_none() {
+                slot.watcher = Watcher::start(&g.path).ok();
+            }
+            let limit = if self.limit { 25_000 } else { usize::MAX };
+            let plan = s.plan.clone();
+            let token = s.stop.clone();
+            let tx = self.tx.clone();
+            if std::thread::Builder::new()
+                .spawn(move || {
+                    let result = plan.scan(n, limit, |_| !token.load(Ordering::Acquire));
+                    let _ = tx.send(Done {
+                        stop: token,
+                        index: n,
+                        result,
+                    });
+                })
+                .is_err()
+            {
+                slot.status = "Worker unavailable".into();
+                slot.snapshot = None;
+                self.dirty = true;
+                continue;
+            }
+            self.running += 1;
+            s.waiting += 1;
+        }
+    }
+    fn update(&mut self) {
+        let now = Instant::now();
+        let mut notify = false;
+        while let Ok(done) = self.rx.try_recv() {
+            self.running -= 1;
+            let Some(set) = &mut self.set else { continue };
+            if !Arc::ptr_eq(&set.stop, &done.stop) {
+                continue;
+            }
+            set.waiting -= 1;
+            let Some(slot) = set.slots.get_mut(done.index) else {
+                continue;
+            };
+            slot.earliest = now + Duration::from_millis(400);
+            match done.result {
+                Ok(idx) => {
+                    slot.status = if idx.capped {
+                        "Limited"
+                    } else if idx.skipped > 0 {
+                        "Partial"
+                    } else if slot.watcher.is_none() {
+                        "Ready · periodic"
+                    } else {
+                        "Ready"
+                    }
+                    .into();
+                    if self.info.profile.mode == Mode::Specific
+                        && self.info.profile.excluded.is_empty()
+                        && let Some(dir) = &self.cache
+                    {
+                        const UNSAVED: &str =
+                            "Index not saved. Search continues. Atlas will retry on the next scan.";
+                        let Some(records) = &self.records else {
+                            self.freeze("Unable to verify saved index. Restart Atlas.");
+                            return;
+                        };
+                        if records.check_live(dir).is_err() {
+                            self.freeze("Saved folder changed. Restart Atlas.");
+                            return;
+                        }
+                        if session::remember_in(&self.info.root(), &idx, dir).is_err() {
+                            if records.check_live(dir).is_err() || !set.plan.valid(done.index) {
+                                self.freeze("Unable to verify saved folder. Restart Atlas.");
+                                return;
+                            }
+                            self.info.error = UNSAVED.into();
+                        } else {
+                            self.records = records.after_snapshot(dir).ok();
+                            if self.records.is_none() {
+                                self.freeze("Unable to verify saved index. Restart Atlas.");
+                                return;
+                            }
+                            if self.info.error == UNSAVED {
+                                self.info.error.clear();
+                            }
+                        }
+                    }
+                    slot.snapshot = Some(idx);
+                }
+                Err(_) => {
+                    slot.snapshot = None;
+                    slot.watcher = None;
+                    slot.status = "Unavailable".into();
+                }
+            }
+            self.dirty = true;
+            notify = true;
+            if !set.busy() {
+                self.core.post(News::Walked);
+                self.next = now + MINUTE;
+            }
+        }
+        if !self.paused && self.set.as_ref().is_some_and(|s| !s.busy()) {
+            if now >= self.next {
+                self.reconcile();
+            } else if let Some(s) = &mut self.set {
+                let ids = s.poll(now);
+                if !ids.is_empty() {
+                    s.queue(ids);
+                    self.scans += 1;
+                    self.core.post(News::Scan(self.scans));
+                    notify = true;
+                }
+            }
+        }
+        self.launch();
+        let id = self.core.rev.load(Ordering::Acquire);
+        let Some(s) = &mut self.set else { return };
+        if s.invalidate() {
+            if s.slots.iter().all(|v| v.snapshot.is_none()) {
+                self.core.post(News::View(
+                    id,
+                    notice("Location unavailable. Checking remaining folders."),
+                ));
+            }
+            self.dirty = true;
+            notify = true;
+        }
+        if notify {
+            self.announce()
+        }
+        let Some(s) = &mut self.set else { return };
+        if self.dirty || self.last != id || s.request.is_some_and(|(rev, _)| rev != id) {
+            s.request = None;
+            s.cancel = None;
+        }
+        if self.dirty || self.last != id {
+            s.browse = None;
+        }
+        if !self.dirty && id == self.last && s.request.is_none() {
+            return;
+        }
+        self.last = id;
+        self.dirty = false;
+        if s.slots.is_empty() && self.info.count() == 0 {
+            return;
+        }
+        let query = self
+            .core
+            .query
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        let cancel = s.cancel.take();
+        let stopped = || {
+            cancel.as_ref().is_some_and(|c| c.load(Ordering::Acquire))
+                || self.core.pending.load(Ordering::SeqCst) != 0
+                || self.core.rev.load(Ordering::Acquire) != id
+        };
+        if let Some(mut page) = s.page(&query, stopped)
+            && !stopped()
+        {
+            if self.paused {
+                page.status.push_str("   ·   Paused");
+            }
+            if !self.info.error.is_empty() && !self.info.error.contains(" refused.") {
+                page.status.push_str(&format!("   ·   {}", self.info.error));
+            }
+            if let Some(s) = &mut self.set
+                && s.invalidate()
+            {
+                self.dirty = true;
+                self.announce();
+                self.core.post(News::View(
+                    id,
+                    notice("Location unavailable. Refreshing remaining folders."),
+                ));
+            } else if !stopped() {
+                self.core.post(News::View(id, page));
+            }
+        }
+    }
+}
+fn reveal(p: &Path) -> bool {
+    !cfg!(test) && crate::windows::reveal(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn srch_6_idx_2_late_root_and_revoked_boundary() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("atlas-late-{}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let a = root.join("a");
+        let b = root.join("b");
+        std::fs::create_dir(&a)?;
+        std::fs::create_dir(&b)?;
+        for n in 0..202 {
+            std::fs::File::create_new(a.join(format!("a report {n:03}.txt")))?;
+        }
+        let exact = b.join("report.txt");
+        std::fs::File::create_new(&exact)?;
+        let me = root.join("Users").join("self");
+        let p = Policy::new(me.join("AtlasAlpha-v1"), root.join("Users"), me, vec![])?;
+        let profile = Overview::default().change(&p, Edit::TestRoots(vec![a.clone(), b]))?;
+        let mut set = Set::new(p.plan(&profile, &Catalog::default()));
+        set.queue(1..2);
+        set.slots.first_mut().ok_or_else(denied)?.snapshot = Some(set.plan.scan(0, 300, |_| true)?);
+        // The plan splits a shared budget, even while the second root waits.
+        let head = set.page("report", || false).ok_or_else(denied)?;
+        assert_eq!(head.hits.len(), VIEWPORT);
+        set.request = Some((0, VIEWPORT));
+        let limited = set.page("report", || false).ok_or_else(denied)?;
+        assert_eq!(head.hits.len() + limited.hits.len(), 150);
+        assert!(
+            limited.status.starts_with("150 shown") && limited.status.contains("Limit reached")
+        );
+        set.slots.first_mut().ok_or_else(denied)?.snapshot = Some(set.plan.scan(0, 600, |_| true)?);
+        let head = set.page("report", || false).ok_or_else(denied)?;
+        assert_eq!(head.hits.len(), VIEWPORT);
+        set.request = Some((0, VIEWPORT));
+        let first = set.page("report", || false).ok_or_else(denied)?;
+        assert!(first.status.contains("200 shown") && first.status.contains("Indexing"));
+        let old = first.batch.ok_or_else(denied)?;
+        set.slots.get_mut(1).ok_or_else(denied)?.snapshot = Some(set.plan.scan(1, 600, |_| true)?);
+        set.todo.clear();
+        let ready = set.page("report", || false).ok_or_else(denied)?;
+        assert_eq!(ready.hits.first().map(|h| &h.path), Some(&exact));
+        assert_ne!(ready.batch.ok_or_else(denied)?.generation, old.generation);
+        set.request = Some((0, VIEWPORT));
+        let rest = set.page("report", || false).ok_or_else(denied)?;
+        assert_eq!(ready.hits.len() + rest.hits.len(), 200);
+        set.request = Some((0, 200));
+        let next = set.page("report", || false).ok_or_else(denied)?;
+        let target = next.hits.first().ok_or_else(denied)?;
+        assert_eq!(next.status, "203 matches");
+        assert!(set.authorize(target));
+        std::fs::rename(&a, root.join("revoked"))?;
+        assert!(!set.authorize(target));
+        assert!(set.invalidate());
+        let reduced = set.page("report", || false).ok_or_else(denied)?;
+        assert_eq!(reduced.hits.len(), 1);
+        assert!(reduced.status.starts_with("1 shown") && reduced.status.contains("Unavailable"));
+        drop(set);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
+    fn idx_2_bg_2_partial_ready_while_second_root_waits() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("atlas-ready-{}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let a = root.join("ready");
+        let b = root.join("slow");
+        std::fs::create_dir(&a)?;
+        std::fs::create_dir(&b)?;
+        let hit = a.join("Report.txt");
+        std::fs::File::create_new(&hit)?;
+        let me = root.join("Users").join("self");
+        let cache = me.join("AtlasAlpha-v1");
+        let p = Policy::new(cache, root.join("Users"), me, vec![])?;
+        let info = Overview::default();
+        let profile = info.change(&p, Edit::TestRoots(vec![a.clone(), b.clone()]))?;
+        let mut s = Set::new(p.plan(&profile, &Catalog::default()));
+        s.queue(0..2);
+        let slot = s.slots.first_mut().ok_or_else(denied)?;
+        slot.snapshot = Some(s.plan.scan(0, 100, |_| true)?);
+        slot.status = "Ready".into();
+        s.todo.pop_front();
+        let page = s.page("report", || false).ok_or_else(denied)?;
+        assert!(page.status.contains("1/2 ready"));
+        let target = page.hits.first().ok_or_else(denied)?;
+        assert!(s.authorize(target));
+        assert!(s.page("report", || true).is_none());
+        let now = Instant::now();
+        let slot = s.slots.first_mut().ok_or_else(denied)?;
+        slot.due = Some(now + Duration::from_secs(1));
+        assert!(s.poll(now).is_empty());
+        assert_eq!(s.poll(now + Duration::from_secs(1)), vec![0]);
+        std::fs::rename(&a, root.join("gone"))?;
+        assert!(!s.authorize(target) && s.invalidate());
+        assert!(s.page("report", || false).is_none());
+        let token = s.stop.clone();
+        drop(s);
+        assert!(token.load(Ordering::Acquire));
+        std::fs::remove_dir_all(root)
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+    #[test]
+    fn idx_2_9_sec_7_four_modes_restart_and_revoke() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("atlas-modes-{}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let users = root.join("Users");
+        let me = users.join("Synthetic");
+        let cache = me.join("AtlasAlpha-v1");
+        let docs = me.join("Documents");
+        let other = root.join("Team");
+        let disk = root.join("Fixed");
+        for p in [&cache, &docs, &other, &disk] {
+            std::fs::create_dir_all(p)?;
+        }
+        let policy = Policy::new(cache.clone(), users, me, vec![])?;
+        let mut info = Overview {
+            catalog: policy.catalog([("Documents", docs.clone())], [disk]),
+            ..Overview::default()
+        };
+        assert_eq!(info.count(), 0);
+        assert!(info.change(&policy, Edit::Common(vec![])).is_err());
+        let common = info.catalog.common.clone();
+        info.profile = info.change(&policy, Edit::Common(common))?;
+        info.profile = info.change(&policy, Edit::Add(other.clone()))?;
+        assert_eq!(info.count(), 2);
+        info.profile.specific = Some(policy.grant(&other, "Folder")?);
+        info.profile = info.change(&policy, Edit::Mode(Mode::Specific))?;
+        assert_eq!(info.root(), other);
+        info.profile = info.change(&policy, Edit::Mode(Mode::Custom))?;
+        assert_eq!(info.count(), 1);
+        assert_eq!(info.root(), other);
+        info.profile = info.change(&policy, Edit::Mode(Mode::Pc))?;
+        assert_eq!(info.count(), 0);
+        let grant = info.catalog.drives.first().ok_or_else(denied)?.clone();
+        info.profile = info.change(&policy, Edit::Include(grant))?;
+        assert_eq!(info.count(), 1);
+        info.profile = info.change(&policy, Edit::Mode(Mode::Everywhere))?;
+        info.profile = info.change(&policy, Edit::Exclude(docs.clone()))?;
+        assert_eq!(policy.plan(&info.profile, &info.catalog).roots.len(), 1);
+        info.profile = info.change(&policy, Edit::Restore(docs))?;
+        let first = info.profile.locations.first().ok_or_else(denied)?.clone();
+        info.profile = info.change(&policy, Edit::Toggle(first))?;
+        assert_eq!(info.count(), 1);
+        let g = info.profile.locations.get(1).ok_or_else(denied)?.clone();
+        info.profile = info.change(&policy, Edit::Remove(g))?;
+        assert_eq!(info.count(), 0);
+        assert!(info.profile.specific.is_none());
+        session::save_locations(&cache, &info.profile)?;
+        assert_eq!(session::load_locations(&cache)?, Some(info.profile));
+        std::fs::remove_dir_all(root)
+    }
+}
