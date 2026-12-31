@@ -1,4 +1,6 @@
 use super::*;
+#[path = "refresh.rs"]
+mod refresh;
 fn chunk(generation: u64, start: usize, total: usize) -> Page {
     let end = (start + 200).min(total);
     Page {
@@ -104,7 +106,18 @@ fn ui_1_srch_5_reverse_scroll_eviction_retry_and_stale_views()
     reply.send(News::View(0, back))?;
     frame(&mut app, &ctx, 1., Theme::Dark, vec![]);
     assert_eq!(app.loaded(399).map(|h| h.id.as_str()), Some("399"));
+    // The reverse lead now includes the next interval. A direct action
+    // must interrupt this work even if the selection is pinned.
+    let Some(Action::Fetch {
+        offset: 199,
+        cancel,
+        ..
+    }) = rx.try_recv()?
+    else {
+        return Err("expected earlier interval".into());
+    };
     app.open(false);
+    assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
     assert!(matches!(rx.try_recv()?,Some(Action::Open(h, false, _)) if h.id=="5"));
     for _ in 0..16 {
         assert!(app.client.send(Action::Refresh));

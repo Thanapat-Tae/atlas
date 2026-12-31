@@ -425,6 +425,12 @@ impl App {
                 .id_salt("files")
                 .auto_shrink([false, false]);
             if let Some(y) = self.scroll.take() {
+                if std::mem::take(&mut self.paging.reset_motion) {
+                    // A short first delivery can leave an elastic overscroll
+                    // velocity in egui. Setting only the offset preserves it.
+                    let id = ui.make_persistent_id(egui::IdSalt::new("files"));
+                    egui::scroll_area::State::default().store(ui.ctx(), id);
+                }
                 area = area.vertical_scroll_offset(y);
             }
             let mut range = 0..0;

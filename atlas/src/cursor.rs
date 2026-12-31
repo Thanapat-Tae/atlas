@@ -294,8 +294,8 @@ impl Cursor {
             desktop.map(|cancel| (&mut fresh, cancel)),
             &stop,
         )?;
-        let mut fresh = fresh.into_iter();
         let mut details = vec![];
+        let mut history = vec![];
         let mut out = Results::default();
         let mut left = budget;
         for (row, key) in self.seen.iter().enumerate().skip(start).take(end - start) {
@@ -316,18 +316,30 @@ impl Cursor {
                 out.message_limit = true;
                 break;
             }
-            if desktop.is_some() {
-                // An address in history (including a previous lookahead)
-                // always requires fresh evidence, even for reverse scrolling.
-                details.push(if row < old {
-                    windows::checked_hit(&entry.path).ok()?
-                } else {
-                    fresh.next()?
+            if desktop.is_some() && row < old {
+                history.push(Candidate {
+                    key: *key,
+                    path: &entry.path,
+                    checked: None,
                 });
             }
             left -= size;
             out.paths.push(&entry.path);
             out.name_ranges.push(spans);
+        }
+        if let Some(cancel) = desktop {
+            // Revalidate every history address, including lookahead, in
+            // the same bounded lanes as forward delivery. History always
+            // precedes new rows and slots keep their original rank.
+            verify_wave(&mut history, cancel);
+            for row in history {
+                details.push(row.checked?.ok()?);
+            }
+            let remaining = out.paths.len().checked_sub(details.len())?;
+            details.extend(fresh.into_iter().take(remaining));
+            if details.len() != out.paths.len() {
+                return None;
+            }
         }
         // Keep the old high water mark on preemption. Any compact addresses
         // reached so far are revalidated on the next call.
@@ -490,6 +502,14 @@ mod tests {
         }
         assert!(shortened > 0);
         assert_eq!(ordered, paths);
+        for (i, path) in paths.iter().enumerate().rev() {
+            let part = c
+                .read(&[&idx], &q, i, BATCH, budget, || false)
+                .ok_or(InvalidData)?;
+            assert_eq!(part.paths, [path.as_path()]);
+            assert_eq!(part.total, paths.len());
+            assert_eq!(part.message_limit, i + 1 < paths.len());
+        }
         assert!(c.batch(&[&idx], &q, 0, || true).is_none());
         assert!(c.batch(&[&idx], &q, 12, || false).is_none());
         fs::remove_dir_all(dir)?;

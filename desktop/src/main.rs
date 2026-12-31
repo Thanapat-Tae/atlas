@@ -273,6 +273,9 @@ impl App {
             })
             .cloned()
         {
+            // Let the worker validate this exact file before finishing a
+            // speculative page. The next frame can resume the fetch.
+            self.paging.interrupt();
             self.action(Action::Open(hit, copy, self.client.current()));
         }
     }

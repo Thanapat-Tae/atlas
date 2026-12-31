@@ -63,7 +63,13 @@ fn srch_6_ordered_traversal_matrix() -> std::io::Result<()> {
                 _ => (2, format!("a report {num:05}.txt")),
             };
             let path = root.join(&name);
-            fs::File::create_new(&path)?;
+            // The two exact matches share an identity. Both distinct paths
+            // must keep their positions even when the snapshot order is reversed.
+            if i == 1 {
+                fs::hard_link(a.join(&name), &path)?;
+            } else {
+                fs::File::create_new(&path)?;
+            }
             expected.push((tier, name, path));
         }
         fs::File::create_new(z.join("report omit.txt"))?;
@@ -97,6 +103,20 @@ fn srch_6_ordered_traversal_matrix() -> std::io::Result<()> {
         }
         assert_eq!(pos, expected.len());
         println!("ordered {pos} rows · {}", page.status);
+        while pos > 0 {
+            let back = state
+                .as_mut()
+                .and_then(|s| s.fetch(&roots, pos - 1, || false))
+                .ok_or(InvalidData)?;
+            let batch = back.batch.ok_or(InvalidData)?;
+            assert_eq!(batch.shown, expected.len());
+            assert_eq!(batch.start + back.hits.len(), pos);
+            assert!(batch.start < pos);
+            for h in back.hits.iter().rev() {
+                pos -= 1;
+                assert_eq!(Some(&h.path), expected.get(pos).map(|(_, _, p)| p));
+            }
+        }
         if n == 501 {
             let active = state.as_mut().ok_or(InvalidData)?;
             let back = active.fetch(&roots, 199, || false).ok_or(InvalidData)?;

@@ -11,6 +11,7 @@ const TIMEOUT: f64 = 10.;
 pub(super) struct Paging {
     pub base: usize,
     pub anchor: Option<(ClickTarget, f32)>,
+    pub reset_motion: bool,
     chunks: VecDeque<usize>,
     pub pin: Option<(usize, engine::Hit)>,
     pub goal: Option<usize>,
@@ -22,6 +23,13 @@ pub(super) struct Paging {
     pub failed: Option<usize>,
 }
 impl Paging {
+    pub fn interrupt(&mut self) {
+        if let Some(token) = self.cancel.take() {
+            token.store(true, Ordering::Release);
+        }
+        self.waiting = None;
+    }
+
     // A small movement near a boundary can follow a much larger jump.
     // Keep the travel direction while a batch is loading. Prefetch at
     // most the adjacent interval, never another one from a stationary list.
@@ -37,7 +45,9 @@ impl Paging {
             // Leave the first viewport as a reversal buffer. A single
             // step across a boundary must not evict the preceding batch.
             Some(true) => (NEAR, atlas::locations::BATCH - NEAR),
-            Some(false) => (atlas::locations::BATCH - NEAR, NEAR),
+            // On a reversal, start rechecking the preceding interval while
+            // the last complete resident batch still buffers the viewport.
+            Some(false) => (atlas::locations::BATCH + NEAR, NEAR),
             None => (NEAR, NEAR),
         }
     }
@@ -53,23 +63,26 @@ impl App {
         if let Some(saved) = self.paging.anchor.take() {
             return Some(saved);
         }
-        let first = (self.top / ROW).floor() as usize;
-        if first == 0
-            || self.page.batch.is_none()
-            || self.focus_row
-            || self
-                .selected
-                .is_some_and(|i| i >= first && i <= first + (self.visible / ROW).ceil() as usize)
-        {
+        if self.page.batch.is_none() || self.focus_row || self.paging.goal.is_some() {
             return None;
         }
-        let hit = self.loaded(first)?;
+        // The signed delta preserves the selected row's actual screen
+        // position, including a partially visible first or last row.
+        let first = (self.top / ROW).floor() as usize;
+        let row = self
+            .selected
+            .filter(|&i| {
+                let y = i as f32 * ROW;
+                y < self.top + self.visible && y + ROW > self.top
+            })
+            .or_else(|| (first > 0).then_some(first))?;
+        let hit = self.loaded(row)?;
         Some((
             ClickTarget {
                 id: hit.id.clone(),
                 path: hit.path.clone(),
             },
-            self.top % ROW,
+            self.top - row as f32 * ROW,
         ))
     }
     pub(super) fn restore_viewport(&mut self) {
@@ -80,7 +93,13 @@ impl App {
                 .iter()
                 .position(|h| target.matches(h) && self.page.unique_path(h))
             {
-                self.scroll = Some((self.paging.base + i) as f32 * ROW + delta);
+                let y = ((self.paging.base + i) as f32 * ROW + delta).max(0.);
+                let limit = (self.known() as f32 * ROW - self.visible).max(0.);
+                self.scroll = Some(y.min(limit));
+                self.paging.reset_motion = true;
+                if y > limit && self.more() {
+                    self.paging.anchor = Some((target, delta));
+                }
             } else if self.more() {
                 self.paging.anchor = Some((target, delta));
             }
@@ -138,10 +157,7 @@ impl App {
             if let Some((offset, _)) = self.paging.waiting
                 && group(offset) != group(needed)
             {
-                if let Some(token) = self.paging.cancel.take() {
-                    token.store(true, Ordering::Release);
-                }
-                self.paging.waiting = None;
+                self.paging.interrupt();
             }
             if self.paging.failed.is_some_and(|i| i != needed) {
                 self.paging.failed = None;
@@ -151,11 +167,8 @@ impl App {
         if let Some((offset, deadline)) = self.paging.waiting
             && now >= deadline
         {
-            self.paging.waiting = None;
             self.paging.failed = Some(offset);
-            if let Some(token) = self.paging.cancel.take() {
-                token.store(true, Ordering::Release);
-            }
+            self.paging.interrupt();
         }
         if self.paging.failed.is_some() || self.paging.waiting.is_some() {
             return;
