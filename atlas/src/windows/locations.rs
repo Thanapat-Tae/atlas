@@ -25,6 +25,87 @@ unsafe extern "system" {
     fn GetLogicalDrives() -> u32;
     fn QueryDosDeviceW(name: *const u16, out: *mut u16, capacity: u32) -> u32;
     fn lstrlenW(s: *const u16) -> i32;
+    fn OpenFileById(
+        volume: *mut c_void,
+        id: *const FileId,
+        access: u32,
+        share: u32,
+        attrs: *mut c_void,
+        flags: u32,
+    ) -> *mut c_void;
+    fn GetFinalPathNameByHandleW(
+        file: *mut c_void,
+        path: *mut u16,
+        capacity: u32,
+        flags: u32,
+    ) -> u32;
+}
+
+// FILE_ID_DESCRIPTOR with FileIdType and the 16-byte union.
+#[repr(C)]
+struct FileId {
+    size: u32,
+    kind: u32,
+    number: u64,
+    reserved: u64,
+}
+
+/// Resolve only the saved directory's metadata, never enumerate the volume.
+/// The result is a denial candidate, never a grant. The caller must check
+/// covered roots, every ancestor and the current identity before using it.
+pub(crate) fn by_id(original: &Path, id: &str) -> io::Result<PathBuf> {
+    use std::os::windows::io::FromRawHandle;
+    let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+    let root = original.ancestors().last().ok_or_else(denied)?;
+    if !fixed(root) {
+        return Err(denied());
+    }
+    let (serial, number) = id.split_once('-').ok_or_else(denied)?;
+    let volume = open(root, true)?;
+    if !identity_of(volume.try_clone()?)?.starts_with(serial) {
+        return Err(denied());
+    }
+    let descriptor = FileId {
+        size: std::mem::size_of::<FileId>() as u32,
+        kind: 0,
+        number: u64::from_str_radix(number, 16).map_err(|_| denied())?,
+        reserved: 0,
+    };
+    // SAFETY: Live local volume hint and FILE_ID_DESCRIPTOR. Metadata only,
+    // share all, backup semantics for directories, no reparse or recall.
+    let handle = unsafe {
+        OpenFileById(
+            volume.as_raw_handle(),
+            &descriptor,
+            0x80,
+            7,
+            null_mut(),
+            0x0230_0000,
+        )
+    };
+    if handle as isize == -1 || handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: This is the sole owning wrapper for the returned handle.
+    let file = unsafe { File::from_raw_handle(handle) };
+    let meta = file.metadata()?;
+    if !meta.is_dir() || crate::skip(&meta) {
+        return Err(denied());
+    }
+    let mut buf = vec![0u16; 32768];
+    // SAFETY: The handle remains live and capacity is in UTF-16 units.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(file.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, 0)
+    } as usize;
+    if len == 0 || len >= buf.len() || identity_of(file)? != id {
+        return Err(denied());
+    }
+    let raw = String::from_utf16(&buf[..len]).map_err(|_| denied())?;
+    let path = PathBuf::from(raw.strip_prefix(r"\\?\").ok_or_else(denied)?);
+    if !path.starts_with(root) {
+        return Err(denied());
+    }
+    Ok(path)
 }
 const KNOWN: [(&str, u128); 11] = [
     ("Desktop", 0xB4BFCC3ADB2C424CB0297FE99A87C641u128),

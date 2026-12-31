@@ -116,11 +116,17 @@ fn atomic(
     regular(&target)?;
     let temp = dir.join(format!("{name}.{}.pending", std::process::id()));
     let mut file = BufWriter::new(File::create_new(&temp)?);
+    #[cfg(test)]
+    cuts::capture(dir, name, "created");
     let result = write(&mut file)
         .and_then(|()| file.flush())
         .and_then(|()| file.get_ref().sync_all());
     drop(file);
+    #[cfg(test)]
+    cuts::capture(dir, name, "written");
     let result = result.and_then(|()| fs::rename(&temp, target));
+    #[cfg(test)]
+    cuts::capture(dir, name, "published");
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
@@ -312,11 +318,25 @@ fn purge_records(dir: &Path, all: bool) -> io::Result<()> {
             approved.push(e.path());
         }
     }
-    approved.sort_by_key(|p| p.ends_with(LOCATIONS));
+    // Reverse the publication order. Until the new preference commits, every
+    // intermediate cache must be resumable under the old Specific grant.
+    approved.sort_by_key(|p| match p.file_name().and_then(|n| n.to_str()) {
+        Some("scope.v1") => 0,
+        Some("scope.backup.v1") => 1,
+        Some("names.v1") => 2,
+        Some(LOCATIONS) => 4,
+        _ => 3,
+    });
     for path in approved {
         folder(&dir)?;
         regular(&path)?;
-        fs::remove_file(path)?;
+        fs::remove_file(&path)?;
+        #[cfg(test)]
+        cuts::capture(
+            &dir,
+            &path.file_name().unwrap_or_default().to_string_lossy(),
+            "retired",
+        );
     }
     Ok(())
 }
@@ -405,7 +425,10 @@ fn encode_locations(profile: &Profile) -> io::Result<String> {
         ));
     }
     for p in &profile.excluded {
-        body.push_str(&format!("\nX\t{}", p.to_str().ok_or_else(invalid)?));
+        // RC7 rejects the three-field form. Keep the same atomic location
+        // record so it cannot fall through to a broader legacy grant.
+        let id = profile.exclusion_ids.get(p).map_or("-", String::as_str);
+        body.push_str(&format!("\nX\t{id}\t{}", p.to_str().ok_or_else(invalid)?));
     }
     let text = format!("{body}\n{:016x}", checksum(INITIAL, body.as_bytes()));
     if decode_locations(&text)? != *profile {
@@ -449,14 +472,33 @@ fn decode_locations(text: &str) -> io::Result<Profile> {
     };
     for line in lines {
         let fields: Vec<_> = line.split('\t').take(6).collect();
+        let valid_id = |id: &str| {
+            id.len() == 25
+                && id.as_bytes().get(8) == Some(&b'-')
+                && id.bytes().filter(u8::is_ascii_hexdigit).count() == 24
+        };
         match fields.as_slice() {
             ["X", p] if profile.excluded.len() < MAX_LOCATIONS => profile.excluded.push(path(p)?),
+            ["X", id, p]
+                if profile.excluded.len() < MAX_LOCATIONS && (*id == "-" || valid_id(id)) =>
+            {
+                let p = path(p)?;
+                if profile
+                    .excluded
+                    .iter()
+                    .any(|old| crate::locations::same(old, &p))
+                {
+                    return Err(invalid());
+                }
+                if *id != "-" {
+                    profile.exclusion_ids.insert(p.clone(), id.to_string());
+                }
+                profile.excluded.push(p);
+            }
             [tag, enabled, origin, id, p]
                 if matches!(*enabled, "0" | "1")
                     && (COMMON.contains(origin) || matches!(*origin, "Folder" | "Drive"))
-                    && id.len() == 25
-                    && id.as_bytes().get(8) == Some(&b'-')
-                    && id.bytes().filter(u8::is_ascii_hexdigit).count() == 24 =>
+                    && valid_id(id) =>
             {
                 let g = Grant {
                     path: path(p)?,
@@ -491,6 +533,8 @@ fn read_locations(path: &Path) -> io::Result<Profile> {
         .read_to_string(&mut text)?;
     decode_locations(&text)
 }
+#[cfg(test)]
+mod cuts;
 mod recovery;
 pub use recovery::{Records, pristine};
 pub fn load_locations(dir: &Path) -> io::Result<Option<Profile>> {

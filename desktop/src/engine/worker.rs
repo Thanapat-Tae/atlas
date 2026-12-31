@@ -17,6 +17,8 @@ pub struct Overview {
     // the starting point for a persistent edit.
     pub fresh: bool,
     pub session: Vec<Grant>,
+    // Immutable first-keystroke authority, never copied to saved grants.
+    pub(crate) temporary: Vec<Grant>,
     pub recovery: bool,
     pub coverage: Vec<(PathBuf, String)>,
     pub scanning: bool,
@@ -43,6 +45,7 @@ pub enum Edit {
     Remove(Grant),
     Exclude(PathBuf),
     Restore(PathBuf),
+    ConfirmExclusion(PathBuf),
     #[cfg(test)]
     TestRoots(Vec<PathBuf>),
 }
@@ -112,10 +115,23 @@ impl Overview {
                     && p.locations.iter().any(|v| under(&g.path, &v.path))
                     && !p.excluded.iter().any(|v| same(v, &g.path))
                 {
-                    p.excluded.push(g.path);
+                    p.exclude_grant(g.path, g.id)?;
                 }
             }
-            Edit::Exclude(path) => p.exclude(&policy.grant(&path, "Folder")?.path)?,
+            Edit::Exclude(path) => {
+                let g = policy.grant(&path, "Folder")?;
+                p.exclude_grant(g.path, g.id)?;
+            }
+            Edit::ConfirmExclusion(path) => {
+                if !p.excluded.contains(&path) || p.exclusion_ids.contains_key(&path) {
+                    return Err(denied());
+                }
+                let g = policy.grant(&path, "Folder")?;
+                if !same(&g.path, &path) {
+                    return Err(denied());
+                }
+                p.exclusion_ids.insert(path, g.id);
+            }
             Edit::Restore(path) => {
                 let n = p
                     .excluded
@@ -123,6 +139,7 @@ impl Overview {
                     .position(|v| *v == path)
                     .ok_or_else(denied)?;
                 p.excluded.remove(n);
+                p.exclusion_ids.remove(&path);
             }
             #[cfg(test)]
             Edit::TestRoots(dirs) => {
@@ -403,6 +420,7 @@ impl Runner<'_> {
         }
         self.info.fresh = false;
         self.info.session.clear();
+        self.info.temporary.clear();
         match state {
             Ok(Some(profile)) => {
                 self.info.profile = profile;
@@ -446,6 +464,7 @@ impl Runner<'_> {
         self.set = None;
         self.records = None;
         self.info.session.clear();
+        self.info.temporary.clear();
         self.info.fresh = false;
         self.info.profile = Profile::default();
         self.info.saved = false;
@@ -483,6 +502,7 @@ impl Runner<'_> {
             let transient = Profile {
                 locations: self.info.session.clone(),
                 excluded: self.info.profile.excluded.clone(),
+                exclusion_ids: self.info.profile.exclusion_ids.clone(),
                 mode: Mode::Everywhere,
                 ..Profile::default()
             };
@@ -491,7 +511,7 @@ impl Runner<'_> {
         if self
             .set
             .as_ref()
-            .is_none_or(|s| s.plan.roots != plan.roots || s.plan.blocked != plan.blocked)
+            .is_none_or(|s| !s.plan.same_coverage(&plan))
         {
             if self.set.is_some() {
                 self.core.post(News::View(
@@ -563,18 +583,29 @@ impl Runner<'_> {
             return;
         }
         self.info.saved = true;
-        // Saving only an exclusion must never promote a transient grant.
-        // Keep the original identities and narrow them. Discovery cannot
-        // silently add new roots to the session.
+        // Refilter the original session only for exclusion changes. Never
+        // substitute a newly discovered root or a replacement directory.
         if profile.locations.is_empty()
             && profile.specific.is_none()
-            && profile.excluded.len() > self.info.profile.excluded.len()
+            && profile.excluded != self.info.profile.excluded
         {
-            self.info
-                .session
-                .retain(|g| !profile.excluded.iter().any(|p| under(&g.path, p)));
+            self.info.temporary.retain(|g| {
+                g.enabled
+                    && self.info.catalog.common.contains(g)
+                    && self.policy.as_ref().is_some_and(|policy| {
+                        policy.grant(&g.path, &g.origin).is_ok_and(|v| &v == g)
+                    })
+            });
+            self.info.session = self
+                .info
+                .temporary
+                .iter()
+                .filter(|g| !profile.excluded.iter().any(|p| under(&g.path, p)))
+                .cloned()
+                .collect();
         } else {
             self.info.session.clear();
+            self.info.temporary.clear();
         }
         self.info.fresh = false;
         self.info.error.clear();
@@ -639,6 +670,7 @@ impl Runner<'_> {
                     return;
                 }
                 self.info.session = self.info.catalog.common.clone();
+                self.info.temporary = self.info.session.clone();
                 self.info.error.clear();
                 self.begin(true);
             }
@@ -737,6 +769,7 @@ impl Runner<'_> {
                 self.info.recovery = false;
                 self.info.fresh = false;
                 self.info.session.clear();
+                self.info.temporary.clear();
                 self.info.profile = Profile::default();
                 self.info.saved = false;
                 self.info.error.clear();
@@ -948,7 +981,12 @@ impl Runner<'_> {
             }
         }
         if !self.paused && self.set.as_ref().is_some_and(|s| !s.busy()) {
-            if now >= self.next {
+            if now >= self.next
+                || self
+                    .set
+                    .as_ref()
+                    .is_some_and(|s| !s.plan.verified_exclusions())
+            {
                 self.reconcile();
             } else if let Some(s) = &mut self.set {
                 let ids = s.poll(now);

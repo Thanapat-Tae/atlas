@@ -236,6 +236,12 @@ impl App {
        for path in &profile.excluded{
          ui.push_id(path,|ui|{
             ui.label(path.display().to_string());
+            if !profile.exclusion_ids.contains_key(path){
+               ui.label("Older exclusion. If the folder moved, exclude its new location first. Confirm only if this path still contains the intended folder.");
+               if ui.button("Confirm this folder").clicked(){edit=Some(Edit::ConfirmExclusion(path.clone()));}
+            } else if data.coverage.iter().any(|(p,status)|p==path && status.starts_with("Unverified exclusion")){
+               ui.label("Restore the original folder and refresh. If it was deleted, stop excluding only after protecting any new location.");
+            }
             if ui.button("Stop excluding").clicked(){edit=Some(Edit::Restore(path.clone()));}
          });
        }

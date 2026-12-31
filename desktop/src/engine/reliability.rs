@@ -13,10 +13,26 @@ struct Trial<'a> {
 }
 fn trial(tag: &str, run: impl FnOnce(&mut Trial<'_>) -> io::Result<()>) -> io::Result<()> {
     let top = std::env::temp_dir().join(format!("atlas-{tag}-{}", std::process::id()));
+    trial_at(top, false, run)
+}
+fn trial_at(
+    top: PathBuf,
+    private: bool,
+    run: impl FnOnce(&mut Trial<'_>) -> io::Result<()>,
+) -> io::Result<()> {
     fs::create_dir(&top)?;
     let me = top.join("Users/Tester");
     let cache = me.join("AtlasAlpha-v1");
-    fs::create_dir_all(&cache)?;
+    if private {
+        assert_eq!(
+            std::env::var_os("LOCALAPPDATA").as_deref(),
+            Some(me.as_os_str())
+        );
+        fs::create_dir_all(&me)?;
+        assert_eq!(session::desktop_dir()?, cache);
+    } else {
+        fs::create_dir_all(&cache)?;
+    }
     for n in atlas::locations::COMMON {
         fs::create_dir(me.join(n))?;
         fs::write(me.join(n).join(format!("alpha {n} ไทย 文.txt")), [])?;
@@ -303,6 +319,171 @@ fn ui_5_sec_7_exclude_in_session() -> io::Result<()> {
         t.settle()?;
         assert_eq!(t.a.page.hits.len(), 5);
         assert!(t.a.page.hits.iter().all(|h| h.path != stale.path));
+        Ok(())
+    })
+}
+
+#[test]
+fn scope_guard_restore_temporary_locations() -> io::Result<()> {
+    trial("restore-temp", |t| {
+        t.type_alpha()?;
+        let expected =
+            t.a.page
+                .hits
+                .iter()
+                .map(|h| h.path.clone())
+                .collect::<Vec<_>>();
+        assert_eq!(expected.len(), 6);
+        let path = t.docs.clone();
+        let (tx, rx) = mpsc::channel();
+        t.a.picker = Some(rx);
+        t.a.locations.pick = Some(true);
+        tx.send(Ok(None)).map_err(|_| denied())?;
+        t.settle()?;
+        assert!(t.a.picker.is_none() && t.a.locations.pick.is_none());
+        assert_eq!(t.a.page.hits.len(), 6);
+        assert!(!t.r.info.saved && session::load_locations(&t.cache)?.is_none());
+        t.a.configure(Edit::Exclude(path.clone()));
+        t.settle()?;
+        assert_eq!(t.a.page.hits.len(), 5);
+        assert!(t.a.page.hits.iter().all(|h| !h.path.starts_with(&path)));
+        t.a.configure(Edit::Restore(path));
+        t.settle()?;
+        assert_eq!(t.a.q, "alpha");
+        assert_eq!(
+            t.a.page
+                .hits
+                .iter()
+                .map(|h| h.path.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(session::load_locations(&t.cache)?, Some(Profile::default()));
+        t.restart()?;
+        assert!(t.a.page.hits.is_empty() && t.r.info.session.is_empty());
+        Ok(())
+    })
+}
+
+// Isolate LOCALAPPDATA in a single child test. The parent and parallel tests
+// never mutate their process environment or open real desktop settings.
+#[test]
+fn scope_guard_cleanup() -> io::Result<()> {
+    const PARENT: &str = "ATLAS_TEST_CLEANUP_PARENT";
+    let top = |id: u32| std::env::temp_dir().join(format!("atlas-cleanup-{id}"));
+    let Some(id) = std::env::var(PARENT)
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+    else {
+        let id = std::process::id();
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .arg("scope_guard_cleanup")
+            .env(PARENT, id.to_string())
+            .env("LOCALAPPDATA", top(id).join("Users/Tester"))
+            .output()?;
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
+        return Ok(());
+    };
+    for recover in [false, true] {
+        trial_at(top(id), true, |t| {
+            t.type_alpha()?;
+            t.a.configure(Edit::Exclude(t.docs.clone()));
+            t.settle()?;
+            assert_eq!(t.r.info.session.len(), 5);
+            if recover {
+                fs::write(t.cache.join("locations.v1"), b"ATL")?;
+                t.r.restore();
+                t.settle()?;
+                assert!(t.r.info.recovery);
+            }
+            assert!(t.a.client.send(Action::Forget(t.r.info.root())));
+            t.settle()?;
+            assert!(t.r.info.session.is_empty() && t.r.info.temporary.is_empty());
+            assert!(!t.r.info.fresh && !t.r.info.saved && !t.r.info.recovery);
+            assert!(session::load_locations(&t.cache)?.is_none());
+            t.restart()?;
+            assert!(!t.r.info.fresh && t.r.info.session.is_empty());
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn scope_guard_stale_exclusion_blocks_actions_and_delivery() -> io::Result<()> {
+    trial("moved-private", |t| {
+        t.specific()?;
+        let old = t.docs.join("Private");
+        let new = t.docs.join("Moved");
+        fs::create_dir(&old)?;
+        fs::write(old.join("alpha hidden.txt"), [])?;
+        t.a.configure(Edit::Exclude(old.clone()));
+        t.settle()?;
+        assert_eq!(t.a.page.hits.len(), 1);
+        let hit = t.a.page.hits.first().ok_or_else(denied)?.clone();
+        assert!(t.r.set.as_ref().is_some_and(|s| s.authorize(&hit)));
+        fs::rename(&old, &new)?;
+        let set = t.r.set.as_mut().ok_or_else(denied)?;
+        assert!(!set.authorize(&hit));
+        assert!(set.invalidate());
+        assert!(set.slots.iter().all(|s| s.snapshot.is_none()));
+        t.r.begin(false);
+        t.settle()?;
+        assert_eq!(t.a.page.hits.len(), 1);
+        assert_eq!(t.a.page.hits.first().map(|h| &h.path), Some(&hit.path));
+        t.restart()?;
+        assert_eq!(t.a.page.hits.len(), 1);
+        assert_eq!(t.a.page.hits.first().map(|h| &h.path), Some(&hit.path));
+        Ok(())
+    })
+}
+
+#[test]
+fn scope_guard_restore_does_not_renew_expired_or_disabled_roots() -> io::Result<()> {
+    trial("expired-temp", |t| {
+        t.type_alpha()?;
+        t.a.configure(Edit::Exclude(t.docs.clone()));
+        t.settle()?;
+        fs::rename(&t.docs, t.docs.with_file_name("OldDocuments"))?;
+        fs::create_dir(&t.docs)?;
+        fs::write(t.docs.join("alpha replacement.txt"), [])?;
+        t.a.configure(Edit::Restore(t.docs.clone()));
+        t.settle()?;
+        assert_eq!(t.a.page.hits.len(), 5);
+        assert!(t.a.page.hits.iter().all(|h| !h.path.starts_with(&t.docs)));
+        Ok(())
+    })?;
+    trial("disabled-temp", |t| {
+        t.type_alpha()?;
+        t.a.configure(Edit::Common(t.r.info.catalog.common.clone()));
+        t.settle()?;
+        let other =
+            t.r.info
+                .profile
+                .locations
+                .iter()
+                .find(|g| g.path != t.docs)
+                .ok_or_else(denied)?
+                .clone();
+        t.a.configure(Edit::Toggle(other.clone()));
+        t.settle()?;
+        t.a.configure(Edit::Exclude(t.docs.clone()));
+        t.settle()?;
+        assert_eq!(t.a.page.hits.len(), 4);
+        t.a.configure(Edit::Restore(t.docs.clone()));
+        t.settle()?;
+        assert_eq!(t.a.q, "alpha");
+        assert_eq!(t.a.page.hits.len(), 5);
+        assert!(
+            t.a.page
+                .hits
+                .iter()
+                .all(|h| !h.path.starts_with(&other.path))
+        );
         Ok(())
     })
 }

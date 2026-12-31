@@ -100,8 +100,8 @@ impl Records {
             files,
         })
     }
-    /// Only a validated modern Specific profile may explain a torn cache write.
-    /// Pin and retain the draft by identity so it cannot block subsequent saves
+    /// Only a validated modern profile may explain a torn preference write.
+    /// Pin and retain drafts by identity so they cannot block subsequent saves
     /// (including reuse of the same process id) or be removed by name.
     pub fn resume(&mut self, dir: &Path) -> io::Result<Option<Profile>> {
         if dir.file_name().is_none_or(|s| s != "AtlasAlpha-v1") {
@@ -109,27 +109,30 @@ impl Records {
         }
         let result = load(dir)?;
         self.check(dir)?;
-        let Some(name) = self
+        let drafts: Vec<_> = self
             .files
             .keys()
-            .find(|n| n.ends_with(".pending") && base(n) != Some(LOCATIONS))
+            .filter(|n| n.ends_with(".pending"))
             .cloned()
-        else {
+            .collect();
+        if drafts.is_empty() {
             return Ok(result);
-        };
-        let _parent = windows::pin(dir, true)?;
-        let file = windows::pin(&dir.join(&name), false)?;
-        if self.files.get(&name) != Some(&windows::stamp(&file)?) {
-            return Err(invalid());
         }
-        self.check(dir)?;
-        let tag = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| invalid())?
-            .as_nanos();
-        windows::retain(&file, dir, &format!("retained-{tag}-{name}"))?;
-        self.files.remove(&name);
-        self.check(dir)?;
+        let _parent = windows::pin(dir, true)?;
+        for name in drafts {
+            let file = windows::pin(&dir.join(&name), false)?;
+            if self.files.get(&name) != Some(&windows::stamp(&file)?) {
+                return Err(invalid());
+            }
+            self.check(dir)?;
+            let tag = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| invalid())?
+                .as_nanos();
+            windows::retain(&file, dir, &format!("retained-{tag}-{name}"))?;
+            self.files.remove(&name);
+            self.check(dir)?;
+        }
         Ok(result)
     }
     pub fn check(&self, dir: &Path) -> io::Result<()> {
@@ -194,18 +197,14 @@ impl Records {
         if load_locations(dir).is_ok() {
             return Err(invalid());
         }
-        // A crash leaves an empty pending record, so even a still-valid
-        // backup cannot start a scan. Repeating the operation retains it too.
-        let mut n = 1u32;
-        let marker = loop {
-            let name = format!("{LOCATIONS}.{n}.pending");
-            if !self.files.contains_key(&name) {
-                break name;
-            }
-            n += 1;
+        // Use a reserved guard name distinct from interrupted preference
+        // writes. Process IDs cannot be zero. A retry retains the old guard.
+        let marker = "locations.v1.0.pending".to_string();
+        let guard = if let Some(i) = pinned.iter().position(|(name, _)| **name == marker) {
+            pinned.remove(i).1
+        } else {
+            windows::pending(&dir.join(&marker))?
         };
-        let marker_path = dir.join(&marker);
-        let guard = windows::pending(&marker_path)?;
         let tag = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| invalid())?
@@ -338,7 +337,7 @@ fn compatible(dir: &Path, records: &Records, grant: &Grant) -> io::Result<()> {
     for name in records.files.keys().filter(|n| n.ends_with(".pending")) {
         let kind = base(name).ok_or_else(invalid)?;
         if kind == LOCATIONS {
-            read_locations(&dir.join(name))?;
+            preference_draft(dir, name)?;
             continue;
         }
         if draft
@@ -372,6 +371,12 @@ fn compatible(dir: &Path, records: &Records, grant: &Grant) -> io::Result<()> {
     }
     Ok(())
 }
+fn preference_draft(dir: &Path, name: &str) -> io::Result<()> {
+    if name == "locations.v1.0.pending" {
+        return Err(invalid());
+    }
+    recognizable(&windows::open(&dir.join(name), false)?, LOCATIONS)
+}
 pub(super) fn load(dir: &Path) -> io::Result<Option<Profile>> {
     let records = Records::inspect(dir)?;
     let modern = records.files.contains_key(LOCATIONS);
@@ -388,10 +393,10 @@ pub(super) fn load(dir: &Path) -> io::Result<Option<Profile>> {
         return Ok(saved);
     }
     for name in records.files.keys().filter(|n| n.ends_with(".pending")) {
-        // A complete uncommitted RC2 draft beside a committed preference
-        // carries no authority. A first or malformed draft requires recovery.
+        // A draft carries no authority. Only a committed preference can
+        // explain one. Preserve all recognized drafts, refuse unknown data.
         if modern && base(name) == Some(LOCATIONS) {
-            read_locations(&dir.join(name))?;
+            preference_draft(dir, name)?;
         } else {
             return Err(invalid());
         }
@@ -473,7 +478,7 @@ mod tests {
             let p = Profile::default();
             save_locations(&dir, &p)?;
             assert_eq!(load_locations(&dir)?, Some(p));
-            fs::write(dir.join("locations.v1.91.pending"), [])?;
+            fs::write(dir.join("locations.v1.0.pending"), [])?;
         }
         assert_eq!(fs::read(unknown)?, b"keep");
         assert_eq!(fs::read(doc)?, b"original");

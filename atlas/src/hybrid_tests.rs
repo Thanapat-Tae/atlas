@@ -58,6 +58,54 @@ fn srch_6_global_before_truncation() -> Outcome {
     assert_eq!(hits.first(), Some(&best));
     Ok(())
 }
+
+#[test]
+fn scope_guard_exclusion_follows_identity_and_protects_original() -> Outcome {
+    use locations::*;
+    let top = fixture("exclude-identity")?;
+    let users = top.join("Users");
+    let me = users.join("Tester");
+    let dir = me.join("AtlasAlpha-v1");
+    let root = me.join("Projects");
+    let second = me.join("Work");
+    let private = root.join("Private");
+    let moved = second.join("Renamed");
+    fs::create_dir_all(&private)?;
+    fs::create_dir_all(&second)?;
+    fs::create_dir_all(&dir)?;
+    fs::write(private.join("hidden.txt"), [])?;
+    fs::write(second.join("allowed.txt"), [])?;
+    let policy = Policy::new(dir.clone(), users, me, vec![])?;
+    let mut p = Profile::default();
+    for r in [&root, &second, &private] {
+        p.add(policy.grant(r, "Folder")?)?;
+    }
+    p.exclude(&private)?;
+    session::save_locations(&dir, &p)?;
+    let before = policy.plan(&p, &Catalog::default());
+    fs::rename(&private, &moved)?;
+    fs::create_dir(&private)?;
+    fs::write(private.join("replacement.txt"), [])?;
+    let saved = session::load_locations(&dir)?.ok_or("missing")?;
+    let plan = policy.plan(&saved, &Catalog::default());
+    assert_eq!(plan.roots.len(), 2);
+    let indexes = (0..2)
+        .map(|i| plan.scan(i, usize::MAX, |_| true))
+        .collect::<io::Result<Vec<_>>>()?;
+    assert_eq!(indexes.iter().map(Index::count).sum::<usize>(), 1);
+    assert!(
+        indexes
+            .iter()
+            .any(|idx| idx.has_path(&second.join("allowed.txt")))
+    );
+    assert!(!before.valid(0));
+    fs::remove_dir_all(&moved)?;
+    assert!(!plan.valid(1));
+    let lost = policy.plan(&saved, &Catalog::default());
+    assert!(lost.roots.is_empty() && !lost.blocked.is_empty());
+    fs::remove_dir_all(top)?;
+    Ok(())
+}
 #[test]
 fn idx_7_srch_8_overlaps_excluded_hard_link() -> Outcome {
     let root = fixture("dedup")?;

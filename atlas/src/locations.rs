@@ -54,6 +54,8 @@ pub struct Profile {
     pub specific: Option<Grant>,
     pub locations: Vec<Grant>,
     pub excluded: Vec<PathBuf>,
+    // Older path-only records stay unbound until explicitly confirmed.
+    pub exclusion_ids: std::collections::BTreeMap<PathBuf, String>,
 }
 fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
@@ -228,10 +230,15 @@ impl Profile {
     }
     pub fn exclude(&mut self, p: &Path) -> io::Result<()> {
         let p = canonical(p)?;
+        let id = windows::identity(&p)?;
+        self.exclude_grant(p, id)
+    }
+    pub fn exclude_grant(&mut self, p: PathBuf, id: String) -> io::Result<()> {
         if self.excluded.len() >= MAX_LOCATIONS {
             return Err(denied());
         }
         if !self.excluded.iter().any(|v| same(&p, v)) {
+            self.exclusion_ids.insert(p.clone(), id);
             self.excluded.push(p)
         }
         Ok(())
@@ -269,11 +276,50 @@ impl Policy {
             roots: Vec::new(),
             blocked: Vec::new(),
             excluded: denied_paths,
+            bindings: Vec::new(),
             policy: self.clone(),
         };
+        // Both the original path and the current directory identity deny
+        // access. Never promote a replacement at the old path into the rule.
+        let mut uncertain = false;
+        for p in &saved.excluded {
+            let binding = saved.exclusion_ids.get(p).and_then(|id| {
+                let here = || {
+                    canonical(p).ok().filter(|v| {
+                        same(v, p) && windows::identity(v).is_ok_and(|current| &current == id)
+                    })
+                };
+                let current = here().or_else(|| {
+                    let moved = windows::locations::by_id(p, id).ok()?;
+                    if !saved.selected().any(|g| under(&moved, &g.path)) || self.private(&moved) {
+                        return None;
+                    }
+                    let verified = canonical(&moved).ok()?;
+                    (same(&verified, &moved)
+                        && windows::identity(&verified).ok().as_ref() == Some(id))
+                    .then_some(verified)
+                })?;
+                Some((current, id.clone()))
+            });
+            if let Some((current, id)) = binding {
+                if !same(&current, p) {
+                    plan.excluded.push(current.clone());
+                }
+                plan.bindings.push((current, id));
+            } else {
+                plan.blocked
+                    .push((p.clone(), "Unverified exclusion. Reconfirm in Locations."));
+                uncertain = true;
+            }
+        }
         let mut active: Vec<_> = saved.selected().collect();
         active.sort_by_key(|g| g.path.components().count());
         for g in active {
+            if uncertain {
+                plan.blocked
+                    .push((g.path.clone(), "Paused until exclusions are verified"));
+                continue;
+            }
             let verified = if g.drive() {
                 catalog
                     .drives
@@ -317,9 +363,21 @@ pub struct Plan {
     pub roots: Vec<Grant>,
     pub blocked: Vec<(PathBuf, &'static str)>,
     excluded: Vec<PathBuf>,
+    bindings: Vec<(PathBuf, String)>,
     policy: Policy,
 }
 impl Plan {
+    pub fn same_coverage(&self, other: &Self) -> bool {
+        self.roots == other.roots
+            && self.blocked == other.blocked
+            && self.excluded == other.excluded
+            && self.bindings == other.bindings
+    }
+    pub fn verified_exclusions(&self) -> bool {
+        self.bindings.iter().all(|(path, id)| {
+            folder(path).is_ok() && windows::identity(path).is_ok_and(|current| &current == id)
+        })
+    }
     fn allows(&self, root: &Grant, p: &Path) -> bool {
         if !under(p, &root.path) || self.excluded.iter().any(|x| under(p, x)) {
             return false;
@@ -402,7 +460,8 @@ impl Plan {
     }
     pub fn valid(&self, n: usize) -> bool {
         self.roots.get(n).is_some_and(|g| {
-            windows::locations::fixed(&g.path)
+            self.verified_exclusions()
+                && windows::locations::fixed(&g.path)
                 && folder(&g.path).is_ok()
                 && windows::identity(&g.path).is_ok_and(|id| g.id == id)
         })
