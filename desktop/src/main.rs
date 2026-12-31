@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 #![deny(unsafe_code)]
+mod availability;
 mod draw;
 mod engine;
 mod keyboard;
@@ -26,6 +27,14 @@ fn main() -> ExitCode {
         return atlas::cli::execute();
     }
     std::panic::set_hook(Box::new(|_| {}));
+    let _instance = match windows::instance::acquire() {
+        Ok(Some(guard)) => guard,
+        Ok(None) => return ExitCode::SUCCESS,
+        Err(()) => {
+            windows::instance::unavailable();
+            return ExitCode::from(3);
+        }
+    };
     let run = std::panic::catch_unwind(|| {
         let options = eframe::NativeOptions {
             viewport: ViewportBuilder::default()
@@ -133,6 +142,7 @@ struct App {
     mark: TextureHandle,
     locations: locations::ScopeUi,
     shortcut: shortcut::Binding,
+    availability: availability::Options,
     client: Client,
     contrast_on: bool,
     page: Page,
@@ -198,6 +208,7 @@ impl App {
             client,
             locations: Default::default(),
             shortcut: Default::default(),
+            availability: Default::default(),
             contrast_on: false,
             page: Page::default(),
             root: PathBuf::new(),

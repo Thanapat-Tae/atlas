@@ -1045,6 +1045,10 @@ impl App {
                     self.shortcut.controls(ui);
                     return;
                 }
+                if self.availability.panel {
+                    self.availability.controls(ui, &mut self.shortcut.backend);
+                    return;
+                }
                 ui.label(RichText::new("Appearance").color(p.muted).size(14.));
                 ui.horizontal(|ui| {
                     for (n, label) in [(0, "System"), (1, "Light"), (2, "Dark")] {
@@ -1061,6 +1065,20 @@ impl App {
                     }
                 });
                 ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_sized([155., 32.], Button::new("Global shortcut"))
+                        .clicked()
+                    {
+                        self.shortcut.panel = true;
+                    }
+                    if ui
+                        .add_sized([155., 32.], Button::new("Tray and sign-in"))
+                        .clicked()
+                    {
+                        self.availability.panel = true;
+                    }
+                });
                 if ui
                     .add_sized(
                         [320., 32.],
@@ -1122,7 +1140,8 @@ impl App {
                 }
                 ui.separator();
                 ui.label(
-                    RichText::new("Filenames only · Content extraction disabled").color(p.muted),
+                    RichText::new("File and folder names · Content extraction disabled")
+                        .color(p.muted),
                 );
                 ui.label(format!("Folder scans this session: {}", self.scans));
                 ui.horizontal(|ui| {
@@ -1144,12 +1163,6 @@ impl App {
                     ui.label(format!("Last scan · {}", draw::timestamp(Some(when), true)));
                 }
                 if ui
-                    .add_sized([320., 32.], Button::new("Global shortcut"))
-                    .clicked()
-                {
-                    self.shortcut.panel = true;
-                }
-                if ui
                     .add_sized([320., 32.], Button::new("Locations · Ctrl+K"))
                     .clicked()
                     && !self.forgetting
@@ -1157,6 +1170,13 @@ impl App {
                 {
                     self.settings = false;
                     self.locations.open = true;
+                }
+                if ui
+                    .add_sized([320., 32.], Button::new("Quit Atlas"))
+                    .clicked()
+                {
+                    self.shortcut.backend.quit();
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             });
     }

@@ -10,7 +10,7 @@ pub trait Backend {
 }
 
 pub(super) struct Binding<B: Backend = Native> {
-    backend: B,
+    pub(super) backend: B,
     active: u8,
     desired: u8,
     pub panel: bool,
@@ -165,6 +165,10 @@ impl App {
             .and_then(|dir| session::shortcut(&dir))
             .unwrap_or(255);
         self.shortcut = Binding::load(Native::new(ctx.clone()), key);
+        if !self.shortcut.backend.initialize() {
+            self.status = "Window activation unavailable. Restart Atlas.".into();
+        }
+        self.availability.start(&mut self.shortcut.backend);
         if !self.shortcut.message.is_empty() {
             self.settings = true;
             self.shortcut.panel = true;
@@ -173,6 +177,7 @@ impl App {
     pub(super) fn shortcut_guard(&mut self) {
         if !self.settings {
             self.shortcut.close();
+            self.availability.panel = false;
         }
         self.shortcut.backend.enable(
             self.picker.is_none()
@@ -182,8 +187,20 @@ impl App {
         );
     }
     pub(super) fn shortcut_input(&mut self, ctx: &Context) -> bool {
-        if let Some(foreground) = self.shortcut.backend.take() {
+        if let Some((foreground, settings, lost)) = self.shortcut.backend.take() {
             self.summon(ctx, foreground);
+            if settings
+                && self.picker.is_none()
+                && self.forget_scope.is_none()
+                && !self.locations.open
+            {
+                self.settings = true;
+                self.focus = false;
+            }
+            if lost {
+                self.availability.missing();
+                self.status = "Tray unavailable. Close will quit Atlas.".into();
+            }
         }
         if self.settings && self.shortcut.recording {
             self.shortcut.capture(ctx);
@@ -204,6 +221,7 @@ impl App {
             return;
         }
         self.settings = false;
+        self.availability.panel = false;
         self.shortcut.close();
         self.focus_editor(Editor::Search);
         ctx.request_discard("Global shortcut");

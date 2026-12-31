@@ -2,6 +2,9 @@
 use std::{ffi::c_void, path::PathBuf, ptr::null_mut};
 pub(crate) mod civil;
 pub(crate) mod hotkey;
+pub(crate) mod instance;
+pub(crate) mod login;
+mod tray;
 type Handle = *mut c_void;
 #[link(name = "user32", kind = "raw-dylib")]
 unsafe extern "system" {

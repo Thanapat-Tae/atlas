@@ -56,6 +56,10 @@ struct Signal {
     enabled: bool,
     pending: Option<bool>,
     registered: u32,
+    show: Option<u32>,
+    tray: tray::Tray,
+    settings: bool,
+    lost: bool,
 }
 impl Signal {
     fn accept(&self, key: usize) -> bool {
@@ -67,6 +71,65 @@ impl Signal {
 }
 thread_local! {static SIGNAL:RefCell<Signal>=RefCell::default();}
 const SUBCLASS: usize = 1771;
+fn reveal(h: Handle, settings: bool, lost: bool) {
+    // SAFETY: never bypass foreground policy. Showing without activation
+    // first keeps a refused request reachable from the taskbar.
+    let success = unsafe {
+        if IsIconic(h) != 0 {
+            ShowWindow(h, 9);
+        } else if IsWindowVisible(h) == 0 {
+            ShowWindow(h, 8);
+        }
+        SetForegroundWindow(h) != 0
+    };
+    let ctx = SIGNAL.with(|s| {
+        let mut s = s.borrow_mut();
+        s.pending = Some(success);
+        s.settings |= settings;
+        s.lost |= lost;
+        s.ctx.clone()
+    });
+    if let Some(ctx) = ctx {
+        ctx.request_repaint();
+    }
+}
+
+fn shell(h: Handle, msg: u32, w: usize, l: isize) -> Option<isize> {
+    use tray::Event::*;
+    if w == 0 && l == 0 && SIGNAL.with(|s| s.borrow().show == Some(msg)) {
+        reveal(h, false, false);
+        return Some(1);
+    }
+    // Never borrow TLS across Shell calls or a nested menu message loop.
+    let mut icon = SIGNAL.with(|s| s.borrow().tray);
+    let event = icon.event(h, msg, w, l);
+    if msg == 0x82 {
+        icon.quit(h);
+        instance::unmark(h);
+    }
+    if event == Quit {
+        icon.quit(h);
+    }
+    if !icon.enabled {
+        SIGNAL.with(|s| s.borrow_mut().tray = icon);
+    }
+    match event {
+        Pass => return None,
+        Show | Settings | Lost => reveal(h, event == Settings, event == Lost),
+        // SAFETY: translate the local native Quit command into the original
+        // window's close path, letting eframe unwind all resources.
+        Quit => unsafe {
+            ShowWindow(h, 8);
+            return Some(DefSubclassProc(h, tray::CLOSE, 0, 0));
+        },
+        // SAFETY: live callback HWND on its creating thread. SW_HIDE.
+        Hide => unsafe {
+            ShowWindow(h, 0);
+        },
+        Handled => (),
+    }
+    Some(0)
+}
 unsafe extern "system" fn dispatch(
     h: Handle,
     msg: u32,
@@ -75,6 +138,9 @@ unsafe extern "system" fn dispatch(
     _id: usize,
     _data: usize,
 ) -> isize {
+    if let Ok(Some(result)) = std::panic::catch_unwind(|| shell(h, msg, w, l)) {
+        return result;
+    }
     if msg == 0x312 && (65..=90).contains(&w) && (l as usize >> 16) == w {
         let _ = std::panic::catch_unwind(|| {
             if SIGNAL.with(|s| s.borrow().accept(w)) {
@@ -83,20 +149,7 @@ unsafe extern "system" fn dispatch(
                 // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-isiconic
                 // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-showwindow
                 // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setforegroundwindow
-                let success = unsafe {
-                    if IsIconic(h) != 0 {
-                        ShowWindow(h, 9);
-                    }
-                    SetForegroundWindow(h) != 0
-                };
-                let ctx = SIGNAL.with(|s| {
-                    let mut s = s.borrow_mut();
-                    s.pending = Some(success);
-                    s.ctx.clone()
-                });
-                if let Some(ctx) = ctx {
-                    ctx.request_repaint();
-                }
+                reveal(h, false, false);
             }
         });
         return 0;
@@ -135,7 +188,12 @@ impl Native {
             if h.is_null() || SetWindowSubclass(h, dispatch, SUBCLASS, 0) == 0 {
                 return None;
             }
-            SIGNAL.with(|s| s.borrow_mut().ctx = Some(ctx));
+            let show = instance::mark(h);
+            SIGNAL.with(|s| {
+                let mut s = s.borrow_mut();
+                s.ctx = Some(ctx);
+                s.show = show;
+            });
             self.owner = Some(Owner {
                 hwnd: h as isize,
                 thread,
@@ -143,14 +201,40 @@ impl Native {
         }
         self.owner
     }
+    pub fn initialize(&mut self) -> bool {
+        self.attach().is_some() && SIGNAL.with(|s| s.borrow().show.is_some())
+    }
+    pub fn tray(&mut self, on: bool) -> bool {
+        let Some(o) = self.attach() else {
+            return !on;
+        };
+        let mut icon = SIGNAL.with(|s| s.borrow().tray);
+        let ok = icon.set(o.hwnd as Handle, on);
+        SIGNAL.with(|s| s.borrow_mut().tray = icon);
+        ok
+    }
+    pub fn quit(&self) {
+        if let Some(o) = self.owner.filter(|o| o.live()) {
+            let mut icon = SIGNAL.with(|s| s.borrow().tray);
+            icon.quit(o.hwnd as Handle);
+            SIGNAL.with(|s| s.borrow_mut().tray = icon);
+        }
+    }
     pub fn enable(&self, enabled: bool) {
         if self.owner.is_some() {
             SIGNAL.with(|s| s.borrow_mut().enabled = enabled);
         }
     }
-    pub fn take(&self) -> Option<bool> {
+    pub fn take(&self) -> Option<(bool, bool, bool)> {
         self.owner?;
-        SIGNAL.with(|s| s.borrow_mut().pending.take())
+        SIGNAL.with(|s| {
+            let mut s = s.borrow_mut();
+            Some((
+                s.pending.take()?,
+                std::mem::take(&mut s.settings),
+                std::mem::take(&mut s.lost),
+            ))
+        })
     }
 }
 impl Backend for Native {
@@ -187,8 +271,10 @@ impl Backend for Native {
 impl Drop for Native {
     fn drop(&mut self) {
         if let Some(o) = self.owner {
-            let signal = SIGNAL.with(|s| s.take());
+            let mut signal = SIGNAL.with(|s| s.take());
             if o.live() {
+                signal.tray.remove(o.hwnd as Handle);
+                instance::unmark(o.hwnd as Handle);
                 // SAFETY: clean up any registrations still owned after errors.
                 unsafe {
                     for key in b'A'..=b'Z' {

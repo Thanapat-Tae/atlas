@@ -151,7 +151,13 @@ impl App {
             self.show_picker(ui.ctx());
         }
         if r.height() > 236. && automatic {
-            center(ui, line(87., 24.), "Ctrl+K  ·  Locations", 13., p.muted);
+            center(
+                ui,
+                line(87., 24.),
+                "Ctrl+K  ·  Locations      /      Settings  ·  Global shortcut",
+                13.,
+                p.muted,
+            );
         }
     }
     pub(super) fn location_dialog(&mut self, ctx: &Context, p: Palette) {

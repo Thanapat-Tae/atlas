@@ -1,6 +1,72 @@
 //! Inspect egui paint commands and the AccessKit tree, without a native viewport.
 use super::*;
 
+#[test]
+fn availability_settings_accessibility_and_restore() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        for system in [Theme::Dark, Theme::Light] {
+            for mode in [0, 1, 2] {
+                let ctx = Context::default();
+                ctx.enable_accesskit();
+                let (client, requests, _replies) = Client::isolated();
+                let mut app = App::from_client(&ctx, client);
+                app.theme(&ctx, mode);
+                app.q = "contract acme".into();
+                app.page.hits = vec![hit()];
+                app.selected = Some(0);
+                app.settings = true;
+                app.availability.panel = true;
+                app.focus = false;
+                let mut labels = Vec::new();
+                for step in 0..5 {
+                    let mut input = RawInput {
+                        screen_rect: Some(rect(0., 0., 620., 432.)),
+                        system_theme: Some(system),
+                        ..Default::default()
+                    };
+                    input
+                        .viewports
+                        .get_mut(&ViewportId::ROOT)
+                        .unwrap()
+                        .native_pixels_per_point = Some(scale);
+                    let mut output = ctx.run_ui(input, |ui| {
+                        if step == 3 && app.settings {
+                            app.summon(&ctx, true);
+                        }
+                        app.receive(&ctx);
+                        app.keys(&ctx);
+                        let dark = ui.visuals().dark_mode;
+                        if step > 0 {
+                            assert_eq!(dark, mode == 2 || (mode == 0 && system == Theme::Dark));
+                        }
+                        app.present(ui, Palette::new(dark, false), false);
+                    });
+                    output.textures_delta.clear();
+                    assert_eq!(output.pixels_per_point, scale);
+                    if let Some(tree) = output.platform_output.accesskit_update {
+                        for (_, node) in tree.nodes {
+                            if let Some(label) = node.label().or(node.value()) {
+                                labels.push(label.to_owned());
+                            }
+                        }
+                    }
+                }
+                for label in [
+                    "Start Atlas when I sign in",
+                    "Keep Atlas in the tray on close",
+                    "Back to Settings",
+                ] {
+                    assert!(labels.iter().any(|s| s == label), "{label}: {labels:?}");
+                }
+                assert_eq!(app.q, "contract acme");
+                assert_eq!(app.selected, Some(0));
+                assert!(ctx.memory(|m| m.has_focus(Id::unique("search"))));
+                assert!(requests.try_iter().next().is_none());
+            }
+        }
+    }
+}
+
 fn render(app: &mut App, ctx: &Context, w: f32, h: f32, scale: f32, dark: bool) -> FullOutput {
     let mut input = RawInput {
         screen_rect: Some(rect(0., 0., w, h)),

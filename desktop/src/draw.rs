@@ -54,15 +54,15 @@ impl Palette {
         if dark {
             Self {
                 ready: c(0x65d8b9),
-                bg: c(0x13161b),
-                panel: c(0x1b2028),
+                bg: c(0x101620),
+                panel: c(0x192333),
                 ink: c(0xf1f4f9),
-                muted: c(0xafbbcc),
-                line: c(0x363c47),
-                edge: c(0x79879c),
-                blue: c(0x91baff),
-                focus: c(0xa8caff),
-                selected: c(0x273e60),
+                muted: c(0xc0ccde),
+                line: c(0x39475c),
+                edge: c(0x94a6c2),
+                blue: c(0x9ec6ff),
+                focus: c(0xb4d5ff),
+                selected: c(0x233e64),
                 mark: c(0x694914),
                 match_ink: c(0xfff1cb),
                 error: c(0xffa791),
@@ -71,15 +71,15 @@ impl Palette {
         } else {
             Self {
                 ready: c(0x087960),
-                bg: c(0xf5f7fa),
+                bg: c(0xeff3f9),
                 panel: Color32::WHITE,
                 ink: c(0x172033),
-                muted: c(0x4b596d),
-                line: c(0xdce2ec),
-                edge: c(0x738197),
-                blue: c(0x1d4ed8),
-                focus: c(0x1d4ed8),
-                selected: c(0xdfeaff),
+                muted: c(0x43536c),
+                line: c(0xd3dce9),
+                edge: c(0x657691),
+                blue: c(0x194dc5),
+                focus: c(0x1746b5),
+                selected: c(0xdbe9ff),
                 mark: c(0xffe5a0),
                 match_ink: c(0x563700),
                 error: c(0xa53017),
@@ -670,6 +670,35 @@ pub fn row(
     // Reserve a separate, highlighted slot for the search clue. Neither
     // truncation nor a duplicate-name disambiguator can hide it.
     let y = r.top() + 37.;
+    // When the entire breadcrumb fits, mark its actual component inline.
+    // Preserve the dedicated clue for long or disambiguated paths.
+    if !matched.is_empty()
+        && difference.is_none()
+        && let Some((lead, tail)) = folder.rsplit_once(matched)
+        && (lead.is_empty() || lead.ends_with("  /  "))
+        && (tail.is_empty() || tail.starts_with("  /  "))
+    {
+        let shape = |s: &str, c| {
+            ui.painter()
+                .layout_no_wrap(s.into(), FontId::proportional(14.), c)
+        };
+        let before = shape(lead, p.muted);
+        let mark = shape(matched, p.match_ink);
+        let after = shape(tail, p.muted);
+        if before.size().x + mark.size().x + after.size().x + 8. <= name.width() {
+            let bounds = rect(x + before.size().x, y - 9., mark.size().x + 8., 18.);
+            ui.painter().rect_filled(bounds, 3., p.mark);
+            for (start, g, color) in [
+                (x, before, p.muted),
+                (bounds.left() + 4., mark, p.match_ink),
+                (bounds.right(), after, p.muted),
+            ] {
+                ui.painter()
+                    .galley(pos2(start, y - g.size().y / 2.), g, color);
+            }
+            return res;
+        }
+    }
     let mut path_x = x;
     if !matched.is_empty() {
         let only = original == matched;
