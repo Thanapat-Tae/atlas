@@ -8,15 +8,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Thanapat-Tae/atlas/releases/tag/v0.1.0-rc.7"><img src="./docs/badges/preview.svg" alt="Preview v0.1.0-rc.7"></a>
+  <a href="https://github.com/Thanapat-Tae/atlas/releases/tag/v0.1.0"><img src="./docs/badges/stable.svg" alt="Stable v0.1.0"></a>
   <a href="#get-started"><img src="./docs/badges/platform.svg" alt="Windows 11 x64"></a>
   <a href="./rust-toolchain.toml"><img src="./docs/badges/rust.svg" alt="Rust 1.95"></a>
   <a href="./LICENSE"><img src="./docs/badges/license.svg" alt="MIT License"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0-rc.7/Atlas-0.1.0-rc.7-win-x64-portable.zip"><img src="./docs/download-windows.svg" alt="Download for Windows"></a><br>
-  <a href="https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0-rc.7/Atlas-0.1.0-rc.7-win-x64-portable.zip">Portable ZIP · 7.9 MiB</a> · <a href="https://github.com/Thanapat-Tae/atlas/releases/tag/v0.1.0-rc.7">Release notes</a> · <a href="https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0-rc.7/SHA256SUMS.txt">SHA-256</a>
+  <a href="https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0/Atlas-0.1.0-win-x64-portable.zip"><img src="./docs/download-windows.svg" alt="Download for Windows"></a><br>
+  <a href="https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0/Atlas-0.1.0-win-x64-portable.zip">Portable ZIP · 8.0 MiB</a> · <a href="https://github.com/Thanapat-Tae/atlas/releases/tag/v0.1.0">Release notes</a> · <a href="https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0/SHA256SUMS.txt">SHA-256</a>
 </p>
 
 ## Screenshots
@@ -29,12 +29,14 @@ Atlas 0.1.0 shows the full path of the selected file in **File details**. Here, 
 
 ## Get started
 
-1. Download the [Windows 11 x64 portable ZIP](https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0-rc.7/Atlas-0.1.0-rc.7-win-x64-portable.zip). A working OpenGL driver is required. You don't need an installer or Rust.
+**Upgrading from RC7?** Close Atlas and privately back up the entire `%LOCALAPPDATA%\AtlasAlpha-v1` folder before launching v0.1.0. RC7 cannot read the new exclusion records. See [upgrade and rollback](https://github.com/Thanapat-Tae/atlas/releases/tag/v0.1.0#upgrade-and-rollback).
+
+1. Download the [Windows 11 x64 portable ZIP](https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0/Atlas-0.1.0-win-x64-portable.zip) and compare its [SHA-256 checksum](https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0/SHA256SUMS.txt) with the output of `Get-FileHash .\Atlas-0.1.0-win-x64-portable.zip` in PowerShell. A working OpenGL driver is required. You don't need an installer or Rust.
 2. Choose **Extract All** to unpack all six files into a new folder. Close any other copies of Atlas and open **Atlas.exe**.
 3. Type part of a filename. On first use, Atlas searches eligible local Desktop, Documents, Downloads, Pictures, Music and Videos folders for this session. To search just one folder, press <kbd>Ctrl</kbd> + <kbd>L</kbd> before typing.
 
 > [!IMPORTANT]
-> The linked RC7 preview is unsigned. This source tree and the screenshots show 0.1.0 in development. Keep Windows protections enabled. Stop if you see a security warning or a request for administrator access. Testing on a clean Windows installation is still pending.
+> The v0.1.0 portable build is unsigned. Keep Windows protections enabled. Stop if the checksum differs, Windows shows a security warning or the app requests administrator access. See the [release notes](https://github.com/Thanapat-Tae/atlas/releases/tag/v0.1.0) for testing limits.
 
 ## Find the right copy
 
@@ -68,8 +70,6 @@ Results load in batches. Scrolling can pause while Atlas verifies paths. A resca
 Exclusions protect the original path and the identified folder if it moves within covered local locations. An older path-only exclusion or a missing identity can pause searches. In **Locations**, use **Confirm this folder** for a path-only record after checking the folder. If it moved, exclude its new location first. Restore a missing folder and rescan. Remove an exclusion only when you intend to allow access.
 
 Close Atlas before switching versions. Extract each ZIP to a different folder. Upgrading the application leaves the shared data in place. RC7 cannot read the new exclusion records. For rollback, keep a private copy of the entire data folder from before the upgrade. Restore it only after reviewing every old location and exclusion. Old settings can grant access you have since revoked. Never reset locations to bypass the format check.
-
-> **Using the RC7 download?** RC7 can miss ordinary folders in This PC, lose the position of the selected row on refresh and clear temporary folders after **Stop excluding**. Its exclusions follow paths only. Recheck them after a rename.
 
 ## Local data and recovery
 
