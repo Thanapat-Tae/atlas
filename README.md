@@ -2,13 +2,21 @@
 
 Atlas is an offline filename finder for Windows 11 x64, built in Rust. Type part of a filename, compare matching paths and reveal the file you want in Explorer. Atlas searches names and metadata only.
 
+[![Download for Windows](./docs/download-windows.svg)](https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0-rc.7/Atlas-0.1.0-rc.7-win-x64-portable.zip)
+
+**Windows 11 x64** · [RC7 portable ZIP](https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0-rc.7/Atlas-0.1.0-rc.7-win-x64-portable.zip) · 7.9 MiB · [Release notes and SHA-256](https://github.com/Thanapat-Tae/atlas/releases/tag/v0.1.0-rc.7)
+
+Use **Extract All** to unpack all six files into a new folder, then open **Atlas.exe**. No installer or Rust toolchain is needed.
+
+> **Unsigned pre-release.** Keep Windows protections enabled. Stop if you see a security warning or a request for administrator access. Testing on a clean Windows installation is still pending.
+
 ## License
 
 The original Atlas code and documentation are licensed under the [MIT License](LICENSE). Third-party components retain their respective terms. See [third-party notices](THIRD-PARTY.txt).
 
 ## Build offline
 
-This early preview is available as source only. Build instructions below assume the Rust toolchain and dependencies are already cached.
+To build Atlas from source, follow the steps below with the Rust toolchain and dependencies already cached.
 
 Use a clean directory on a local NTFS drive outside a checkout, with no inherited Cargo overrides. Keep the extracted files together. Use PowerShell 7.2 or newer with the cached Rust 1.95.0 x86_64-pc-windows-gnu toolchain, rustup proxies, rustfmt, Clippy, the bundled LLVM linker and all locked crates already available. Set CARGO_HOME and RUSTUP_HOME to the corresponding local cache roots. A missing cache is a prerequisite failure. These commands do not fetch dependencies.
 
