@@ -167,6 +167,7 @@ struct Slot {
     write_after: Instant,
     reserved: (usize, usize),
     expanded: bool,
+    restored: bool,
     due: Option<Instant>,
 }
 
@@ -233,6 +234,7 @@ impl Set {
                 write_after: Instant::now(),
                 reserved: (0, 0),
                 expanded: false,
+                restored: false,
                 due: None,
             })
             .collect();
@@ -295,6 +297,7 @@ impl Set {
             if let Ok(idx) = hints.load(&self.plan, n, max, bytes) {
                 self.slots[n].reserved = (idx.count(), idx.storage_bytes());
                 self.slots[n].snapshot = Some(idx);
+                self.slots[n].restored = true;
             }
         }
         self.hints = Some(hints);
@@ -1172,7 +1175,13 @@ impl Runner<'_> {
                             }
                         }
                     }
-                    if let Some(h) = &set.hints
+                    let pristine = std::mem::take(&mut slot.restored)
+                        && slot
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|old| old.same_snapshot(&idx));
+                    if !pristine
+                        && let Some(h) = &set.hints
                         && h.store(&set.plan, done.index, &idx).is_err()
                     {
                         slot.status.push_str(" · Cache not saved");
@@ -1355,6 +1364,10 @@ impl Runner<'_> {
             }
             if !self.info.error.is_empty() && !self.info.error.contains(" refused.") {
                 page.status.push_str(&format!("   ·   {}", self.info.error));
+            }
+            if self.info.saved && !self.unchanged() {
+                self.freeze("Saved locations changed. Restart Atlas.");
+                return;
             }
             if let Some(s) = &mut self.set
                 && s.invalidate()

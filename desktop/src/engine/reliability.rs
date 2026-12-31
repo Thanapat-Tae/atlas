@@ -497,6 +497,7 @@ fn saved_hints_are_checked_before_catchup() -> io::Result<()> {
         let path = t.cache.join("index-00.v2");
         assert!(path.is_file());
         let settings = fs::read(t.cache.join("locations.v1"))?;
+        let image = atlas::file_identity(&path)?;
         t.r.set = None;
         t.r.restore();
         let set = t.r.set.as_mut().ok_or_else(denied)?;
@@ -507,6 +508,7 @@ fn saved_hints_are_checked_before_catchup() -> io::Result<()> {
         assert!(set.authorize(&p.hits[0]));
         assert_eq!(fs::read(t.cache.join("previous-settings.v1"))?, settings);
         t.settle()?;
+        assert_eq!(image, atlas::file_identity(&path)?);
         t.r.set = None;
         let old = t.docs.join("alpha Documents ไทย 文.txt");
         fs::rename(&old, t.docs.join("alpha new.txt"))?;

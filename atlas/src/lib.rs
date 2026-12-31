@@ -471,6 +471,7 @@ impl Query {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Entry {
     path: PathBuf,
     name: String,
@@ -731,6 +732,11 @@ impl Index {
         {
             false
         }
+    }
+    /// Compare exactly the fields written to the disposable sidecar.
+    /// Coverage and eligibility are always recomputed.
+    pub fn same_snapshot(&self, other: &Self) -> bool {
+        self.root == other.root && self.entries == other.entries
     }
     pub fn storage_bytes(&self) -> usize {
         self.entries

@@ -378,6 +378,20 @@ impl Plan {
             folder(path).is_ok() && windows::identity(path).is_ok_and(|current| &current == id)
         })
     }
+    // In a normal folder with no policy boundaries below it, permission
+    // checks for siblings have a common prefix. Never cache this decision
+    // across loads. Drive grants retain all per-component volume checks.
+    pub(crate) fn plain_children(&self, root: &Grant, parent: &Path) -> bool {
+        !root.drive()
+            && parent.parent().is_some()
+            && self.allows(root, parent)
+            && !same(parent, &self.policy.users)
+            && !self
+                .excluded
+                .iter()
+                .chain(&self.policy.protected)
+                .any(|p| under(p, parent))
+    }
     pub(crate) fn allows(&self, root: &Grant, p: &Path) -> bool {
         if !under(p, &root.path) || self.excluded.iter().any(|x| under(p, x)) {
             return false;

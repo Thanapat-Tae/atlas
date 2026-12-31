@@ -144,6 +144,8 @@ impl Hints {
         };
         let mut free = bytes.min(MAX_STORAGE);
         let mut buf = Vec::new();
+        let mut prefix = PathBuf::new();
+        let mut plain = false;
         for _ in 0..count {
             feed(&mut word)?;
             let len = u32::from_le_bytes(word) as usize;
@@ -164,7 +166,16 @@ impl Hints {
                 return Err(invalid());
             }
             let path = g.path.join(rel);
-            if !plan.allows(g, &path) {
+            let parent = path.parent().ok_or_else(invalid)?;
+            if parent.as_os_str() != prefix.as_os_str() {
+                prefix = parent.to_owned();
+                plain = plan.plain_children(g, parent);
+            }
+            if path
+                .file_name()
+                .is_none_or(|v| v.eq_ignore_ascii_case("AtlasAlpha-v1"))
+                || (!plain && !plan.allows(g, &path))
+            {
                 return Err(invalid());
             }
             let name = fold(rel.rsplit('\\').next().ok_or_else(invalid)?);
