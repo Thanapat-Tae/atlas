@@ -27,17 +27,12 @@ impl App {
         // TextEdit uses Visuals::weak_text_color even for a colored RichText hint.
         ui.visuals_mut().weak_text_color = Some(p.muted);
         let x = gutter(w);
-        let logo = pos2(x + 3., 20.);
-        for (a, b) in [
-            ((0., 22.), (10., 0.)),
-            ((10., 0.), (20., 22.)),
-            ((6., 16.), (14., 16.)),
-        ] {
-            ui.painter().line_segment(
-                [logo + vec2(a.0, a.1), logo + vec2(b.0, b.1)],
-                Stroke::new(4., p.blue),
-            );
-        }
+        ui.painter().image(
+            self.mark.id(),
+            rect(x, 17., 28., 28.),
+            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+            Color32::WHITE,
+        );
         text(ui, pos2(x + 36., 31.), "Atlas", 23., p.ink);
         ui.painter()
             .vline(x + 106., 20. ..=44., Stroke::new(1., p.line));
@@ -1105,7 +1100,10 @@ impl App {
                     RichText::new("Filenames only · Content extraction disabled").color(p.muted),
                 );
                 ui.label(format!("Folder scans this session: {}", self.scans));
-                ui.label(format!("Atlas {}", atlas::version()));
+                ui.horizontal(|ui| {
+                    ui.image((self.mark.id(), Vec2::splat(20.)));
+                    ui.label(format!("About Atlas {}", atlas::version()));
+                });
                 if ui
                     .button(if self.limited {
                         "Restore full scan limit"

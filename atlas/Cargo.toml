@@ -1,5 +1,6 @@
 [package]
 name = "atlas"
+build = "../scripts/windows-resources.rs"
 default-run = "atlas"
 version = "0.1.0"
 edition.workspace = true

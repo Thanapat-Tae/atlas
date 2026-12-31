@@ -16,6 +16,11 @@ use eframe::egui::{self, *};
 use engine::{Action, Client, News, Page};
 use std::{path::PathBuf, process::ExitCode, sync::mpsc::Receiver};
 
+fn atlas_icon() -> IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/atlas.png")))
+        .expect("embedded Atlas icon")
+}
+
 fn main() -> ExitCode {
     if std::env::args_os().nth(1).is_some() {
         return atlas::cli::execute();
@@ -25,6 +30,7 @@ fn main() -> ExitCode {
         let options = eframe::NativeOptions {
             viewport: ViewportBuilder::default()
                 .with_title("Atlas")
+                .with_icon(atlas_icon())
                 .with_inner_size([1060., 694.])
                 .with_min_inner_size([620., 432.]),
             centered: true,
@@ -124,6 +130,7 @@ enum Editor {
 }
 
 struct App {
+    mark: TextureHandle,
     locations: locations::ScopeUi,
     shortcut: shortcut::Binding,
     client: Client,
@@ -177,7 +184,17 @@ impl App {
             s.animation_time = 0.;
             s.scroll_animation = egui::style::ScrollAnimation::none();
         });
+        let icon = atlas_icon();
+        let mark = ctx.load_texture(
+            "Atlas",
+            ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &icon.rgba,
+            ),
+            TextureOptions::LINEAR,
+        );
         Self {
+            mark,
             client,
             locations: Default::default(),
             shortcut: Default::default(),

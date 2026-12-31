@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="256" height="256" role="img" aria-label="Atlas">
+  <!-- The A from docs/atlas.svg, on a small dark field for light taskbars. -->
+  <defs>
+    <linearGradient id="ridge" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#9ceaff"/><stop offset="0.48" stop-color="#51b8ff"/><stop offset="1" stop-color="#4881ff"/>
+    </linearGradient>
+    <linearGradient id="fall" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#4f95ff"/><stop offset="1" stop-color="#4867fa"/>
+    </linearGradient>
+  </defs>
+  <rect width="120" height="120" rx="26" fill="#4065a5"/>
+  <rect x="2" y="2" width="116" height="116" rx="24" fill="#0b1936"/>
+  <g transform="translate(14 13)">
+    <polygon fill="url(#fall)" points="42,1 51,1 92,89 71,89 36,15"/>
+    <polygon fill="url(#ridge)" points="0,89 40,4 42,1 46,0 51,0 21,89"/>
+    <polygon fill="#87dcff" points="35,57 56,57 63,72 28,72"/>
+  </g>
+</svg>

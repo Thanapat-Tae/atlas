@@ -33,6 +33,25 @@ fn has_text(out: &FullOutput, s: &str) -> bool {
     painted(out).any(|t| t.galley.text().contains(s))
 }
 #[test]
+fn atlas_window_icon_and_settings_share_the_package_identity() {
+    let icon = atlas_icon();
+    assert_eq!((icon.width, icon.height), (64, 64));
+    assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+    assert_eq!(icon.rgba[3], 0);
+    assert!(icon.rgba.chunks_exact(4).any(|pixel| pixel[3] == 255));
+    assert_eq!(atlas::version(), env!("CARGO_PKG_VERSION"));
+    let about = format!("About Atlas {}", atlas::version());
+    for (dark, scale) in [(false, 1.), (true, 2.)] {
+        let (mut app, ctx, _rq, _rp) = setup();
+        app.settings = true;
+        // The first pass sizes the floating Settings panel.
+        let _ = render(&mut app, &ctx, 1060., 694., scale, dark);
+        let out = render(&mut app, &ctx, 1060., 694., scale, dark);
+        assert!(has_text(&out, &about));
+    }
+}
+
+#[test]
 fn ui_3_f3_distinguishes_middle_folders() -> Result<(), Box<dyn std::error::Error>> {
     for w in [620., 1060.] {
         for count in [2, 3] {
