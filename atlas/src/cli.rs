@@ -219,7 +219,7 @@ fn serve(idx: &Index, limit: usize, live: bool) -> io::Result<u8> {
 }
 fn usage() -> u8 {
     eprintln!(
-        "Atlas • local filenames only\n  atlas doctor [--json]\n  atlas search <folder> <query> [--limit 1..500] [--json]\n  atlas serve <folder> [--live] [--limit 1..500]\nUse quotes for a phrase, -draft to exclude, ext:pdf,docx or type:pdf, folder:North, size:>=2mb and modified:>=2025-01-01 (UTC)."
+        "Atlas • local file and folder names\n  atlas doctor [--json]\n  atlas search <folder> <query> [--limit 1..500] [--json]\n  atlas serve <folder> [--live] [--limit 1..500]\nUse name: or quotes for filenames, plain words for names and folders, -draft to exclude, ext:pdf,docx or type:pdf, folder:North, size:>=2mb and modified:>=2025-01-01 (UTC)."
     );
     2
 }

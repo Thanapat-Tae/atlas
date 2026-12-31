@@ -55,10 +55,22 @@ fn idx_2_srch_1_2_3_names_only() -> io::Result<()> {
         ("rés", 1),
         ("resume", 0),
         ("needle-only-in-contents", 0),
-        ("archive", 0),
+        // A bare folder word now finds its file. Explicit names and phrases stay filename-only.
+        ("name:archive", 0),
+        ("\"archive\"", 0),
+        ("archive", 1),
+        ("archive finances", 1),
+        ("archive -finances", 0),
     ] {
         let result = root.run(query)?;
-        assert_eq!(result.status.code(), Some(i32::from(n == 0)));
+        assert_eq!(
+            result.status.code(),
+            Some(i32::from(n == 0)),
+            "case {query}"
+        );
+        if query == "archive" {
+            assert!(String::from_utf8_lossy(&result.stdout).contains("Report on Finances.xlsx"));
+        }
         let text = String::from_utf8_lossy(&result.stdout);
         assert!(
             text.contains(&format!("\"total\":{n},")),
