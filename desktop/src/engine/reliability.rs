@@ -780,3 +780,73 @@ fn offline_move_into_exclusion_never_revives_or_persists_session_hits() -> io::R
         Ok(())
     })
 }
+
+#[test]
+fn disabled_child_stays_closed_when_moved_within_saved_parent() -> io::Result<()> {
+    trial("closed-move", |t| {
+        let child = t.docs.join("Disabled");
+        fs::create_dir(&child)?;
+        fs::write(child.join("secret.txt"), [])?;
+        let policy = t.r.policy.as_ref().ok_or_else(denied)?;
+        let mut p = Profile {
+            mode: Mode::Everywhere,
+            ..Profile::default()
+        };
+        p.add(policy.grant(&t.docs, "Folder")?)?;
+        let mut closed = policy.grant(&child, "Folder")?;
+        closed.enabled = false;
+        p.add(closed)?;
+        let active = policy.plan(&p, &Default::default());
+        assert_eq!(active.scan(0, 100, |_| true)?.count(), 1);
+        fs::rename(&child, t.docs.join("Renamed"))?;
+        fs::create_dir(&child)?;
+        fs::write(child.join("other.txt"), [])?;
+        assert!(!active.valid(0));
+        let plan = policy.plan(&p, &Default::default());
+        if !plan.roots.is_empty() {
+            assert_eq!(plan.scan(0, 100, |_| true)?.count(), 1);
+        } else {
+            assert!(!plan.blocked.is_empty());
+        }
+        Ok(())
+    })
+}
+#[test]
+fn case_change_during_shutdown_cannot_publish_an_old_spelling() -> io::Result<()> {
+    trial("spelling", |t| {
+        let old = t.docs.join("resume.txt");
+        let now = t.docs.join("RESUME.txt");
+        fs::write(&old, [])?;
+        t.a.configure(Edit::Add(t.docs.clone()));
+        t.settle()?;
+        let hit =
+            t.r.set
+                .as_mut()
+                .ok_or_else(denied)?
+                .page("resume", || false)
+                .ok_or_else(denied)?
+                .hits[0]
+                .clone();
+        t.r.set = None;
+        fs::rename(old, &now)?;
+        t.r.restore();
+        let set = t.r.set.as_mut().ok_or_else(denied)?;
+        assert!(!set.authorize(&hit));
+        assert!(
+            set.page("resume", || false)
+                .ok_or_else(denied)?
+                .hits
+                .is_empty()
+        );
+        t.settle()?;
+        let page =
+            t.r.set
+                .as_mut()
+                .ok_or_else(denied)?
+                .page("resume", || false)
+                .ok_or_else(denied)?;
+        assert_eq!(page.hits[0].path, now);
+        assert_eq!(page.hits[0].path.file_name(), now.file_name());
+        Ok(())
+    })
+}

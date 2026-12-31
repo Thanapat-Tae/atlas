@@ -282,8 +282,22 @@ impl Policy {
         // Both the original path and the current directory identity deny
         // access. Never promote a replacement at the old path into the rule.
         let mut uncertain = false;
-        for p in &saved.excluded {
-            let binding = saved.exclusion_ids.get(p).and_then(|id| {
+        // A disabled child of a selected ancestor also needs an identity
+        // binding. Renaming it must not silently reopen the former grant.
+        let disabled = saved.locations.iter().filter(|g| {
+            !g.enabled
+                && !g.drive()
+                && saved.mode != Mode::Specific
+                && saved.selected().any(|a| under(&g.path, &a.path))
+                && !saved.excluded.iter().any(|p| same(p, &g.path))
+        });
+        let rules = saved
+            .excluded
+            .iter()
+            .map(|p| (p, saved.exclusion_ids.get(p)))
+            .chain(disabled.map(|g| (&g.path, Some(&g.id))));
+        for (p, identity) in rules {
+            let binding = identity.and_then(|id| {
                 let here = || {
                     canonical(p).ok().filter(|v| {
                         same(v, p) && windows::identity(v).is_ok_and(|current| &current == id)

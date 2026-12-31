@@ -334,11 +334,20 @@ impl Set {
         }
         changed
     }
+    // An old spelling can still open on a case-insensitive filesystem
+    // after a case-only rename. Check the final spelling for warm rows.
+    fn current_name(hit: &Hit) -> bool {
+        std::fs::canonicalize(&hit.path).is_ok_and(|p| {
+            p.to_str()
+                .is_some_and(|s| Path::new(s.strip_prefix(r"\\?\").unwrap_or(s)) == hit.path)
+        })
+    }
     fn authorize(&self, hit: &Hit) -> bool {
         self.slots.iter().enumerate().any(|(i, s)| {
             s.snapshot
                 .as_ref()
                 .is_some_and(|idx| self.plan.contains(i, idx, &hit.path))
+                && (!s.restored || Self::current_name(hit))
         }) && verified(hit)
     }
     fn summarize(&self, info: &mut Overview) {
@@ -384,6 +393,10 @@ impl Set {
                     .or_else(|| (!stop()).then(|| notice("Results changed. Rescan to refresh.")))?
             }
         };
+        if self.slots.iter().any(|s| s.restored) && !page.hits.iter().all(Self::current_name) {
+            self.browse = None;
+            return Some(notice("Names changed. Checking live locations."));
+        }
         if self.busy() || complete != total {
             page.status = page
                 .status
