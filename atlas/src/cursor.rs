@@ -120,44 +120,49 @@ impl Cursor {
                     self.ranges.push(range);
                 }
             }
-            // Rebuild at most one frontier per batch and tier. Each consumed
-            // address advances exactly once within its tier, even on a miss.
+            // A miss need not enter the global heap. Seek to the next
+            // candidate in each sorted stream, but yield a frontier every
+            // 256 rows so a sparse second root cannot stall a broad first
+            // viewport. Positions point at (never beyond) pending heads.
             let mut heap = BinaryHeap::new();
-            let head = |i: usize, r: &Range<usize>| {
-                let entry = indexes.get(i)?.entries.get(r.start)?;
-                (r.start < r.end).then_some(Reverse((&entry.name, &entry.path, i)))
+            let mut positions = self.ranges.clone();
+            let mut parents = vec![(None, 0); indexes.len()];
+            let mut seek = |i: usize, r: &mut Range<usize>| {
+                let index = *indexes.get(i)?;
+                let parent = parents.get_mut(i)?;
+                let limit = r.start + 255;
+                while r.start < r.end {
+                    if stop() {
+                        return None;
+                    }
+                    let e = index.entries.get(r.start)?;
+                    let hit = (group != Group::Filename || rank(&e.name, prefix) == self.tier)
+                        && q.in_directory(group, &e.name, &e.path, &index.root, parent);
+                    if hit || r.start == limit {
+                        return Some(Some(Reverse((&e.name, &e.path, i, hit))));
+                    }
+                    r.start += 1;
+                }
+                Some(None)
             };
-            for (i, r) in self.ranges.iter().enumerate() {
-                if let Some(k) = head(i, r) {
+            for (i, r) in positions.iter_mut().enumerate() {
+                if let Some(k) = seek(i, r)? {
                     heap.push(k);
                 }
             }
-            let mut positions = self.ranges.clone();
-            let mut parents = vec![(None, 0); indexes.len()];
             let mut wave = Vec::new();
             while !heap.is_empty() {
                 let take = (want - self.seen.len()).min(WAVE);
                 while wave.len() < take
-                    && let Some(Reverse((name, path, i))) = heap.pop()
+                    && let Some(Reverse((_, path, i, hit))) = heap.pop()
                 {
-                    if stop() {
-                        return None;
-                    }
                     let r = positions.get_mut(i)?;
                     let pos = r.start;
                     r.start += 1;
-                    if let Some(k) = head(i, r) {
+                    if let Some(k) = seek(i, r)? {
                         heap.push(k);
                     }
-                    if (group != Group::Filename || rank(name, prefix) == self.tier)
-                        && q.in_directory(
-                            group,
-                            name,
-                            path,
-                            &indexes.get(i)?.root,
-                            parents.get_mut(i)?,
-                        )
-                    {
+                    if hit {
                         wave.push(Candidate {
                             path,
                             key: (u32::try_from(i).ok()? << ROW_BITS) | u32::try_from(pos).ok()?,
