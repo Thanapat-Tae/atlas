@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 960 196" width="960" height="196" role="img" aria-labelledby="title">
+  <title id="title">Atlas</title>
+  <defs>
+    <clipPath id="frame"><rect width="960" height="196" rx="16"/></clipPath>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2=".2">
+      <stop stop-color="#102c63"/><stop offset=".42" stop-color="#0b1833"/><stop offset=".67" stop-color="#0a1936"/><stop offset="1" stop-color="#102b5b"/>
+    </linearGradient>
+    <linearGradient id="ridge" x1="0" y1="0" x2=".1" y2="1">
+      <stop stop-color="#9ceaff"/><stop offset=".48" stop-color="#51b8ff"/><stop offset="1" stop-color="#4881ff"/>
+    </linearGradient>
+    <linearGradient id="fall" x1=".3" y1="0" x2=".8" y2="1">
+      <stop stop-color="#4f95ff"/><stop offset="1" stop-color="#3555ed"/>
+    </linearGradient>
+    <linearGradient id="fade">
+      <stop stop-color="#fff"/><stop offset=".20" stop-color="#fff" stop-opacity=".72"/>
+      <stop offset=".39" stop-color="#fff" stop-opacity="0"/><stop offset=".61" stop-color="#fff" stop-opacity="0"/>
+      <stop offset=".8" stop-color="#fff" stop-opacity=".72"/><stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <mask id="edges"><rect width="960" height="196" fill="url(#fade)"/></mask>
+    <pattern id="grid" width="24" height="24" x="12" y="2" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".8" fill="#81b7ff" opacity=".23"/>
+    </pattern>
+    <g id="pin">
+      <circle r="14" fill="#4aafff" opacity=".15"/>
+      <circle r="8" fill="#0f2952" stroke="#65caff" stroke-opacity=".85"/>
+      <circle r="3.6" fill="#a5ecff"/>
+    </g>
+    <path id="slope" d="M-33 118C4 144 38 146 71 128S114 83 155 93S202 139 246 133S303 97 335 102S385 137 410 144"/>
+    <g id="map" fill="none" stroke="#579eff" stroke-width="1">
+      <use xlink:href="#slope" transform="translate(45 -165)" opacity=".56"/>
+      <use xlink:href="#slope" transform="translate(42 -154)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(39 -143)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(36 -132)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(33 -121)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(30 -110)" opacity=".56"/>
+      <use xlink:href="#slope" transform="translate(27 -99)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(24 -88)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(21 -77)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(18 -66)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(15 -55)" opacity=".56"/>
+      <use xlink:href="#slope" transform="translate(12 -44)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(9 -33)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(6 -22)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(3 -11)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(0 0)" opacity=".56"/>
+      <use xlink:href="#slope" transform="translate(-3 11)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(-6 22)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(-9 33)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(-12 44)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(-15 55)" opacity=".56"/>
+      <use xlink:href="#slope" transform="translate(-18 66)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(-21 77)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(-24 88)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(-27 99)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(-30 110)" opacity=".56"/>
+      <use xlink:href="#slope" transform="translate(-33 121)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(-36 132)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(-39 143)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(-42 154)" opacity=".27"/>
+      <use xlink:href="#slope" transform="translate(-45 165)" opacity=".56"/>
+    </g>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="960" height="196" fill="url(#sky)"/>
+    <rect width="960" height="196" fill="url(#grid)"/>
+    <g mask="url(#edges)">
+      <use xlink:href="#map" transform="translate(-20 -18) rotate(-16 155 120)"/>
+      <use xlink:href="#map" transform="translate(967 199) rotate(153) scale(1.1 1)"/>
+    </g>
+    <g fill="none" stroke="#81d6ff" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="2 6" opacity=".8">
+      <path d="M-5 154C42 152 57 101 108 106S145 143 196 117S222 38 298 -4"/>
+      <path d="M679 199C713 166 750 180 777 146S783 75 835 72S884 137 969 101"/>
+    </g>
+    <use xlink:href="#pin" x="108" y="106"/>
+    <use xlink:href="#pin" x="835" y="72"/>
+    <g transform="translate(313 53)">
+      <path fill="url(#fall)" d="M42 1H51L92 89H71L36 15Z"/>
+      <path fill="url(#ridge)" d="M0 89 40 4Q42 0 46 0H51L21 89Z"/>
+      <path fill="#87dcff" d="M35 57H56L63 72H28Z"/>
+    </g>
+    <g transform="translate(431 65)" fill="#f5f9ff" fill-rule="evenodd">
+      <path d="M0 66 24 1H38L62 66H49L44 51H18L13 66ZM21.5 41H40.5L31 13Z"/>
+      <path d="M69 6H81V18H94V28H81V49Q81 57 88 57Q91 57 94 56V66Q90 67 86 67Q69 67 69 50V28H62V18H69Z"/>
+      <path d="M103 0H115V66H103Z"/>
+      <path d="M125 32Q127 16.5 147 16.5Q167 16.5 167 34V66H156V60Q151 67.5 140 67.5Q124 67.5 124 53Q124 39 143 37L155 35.5V34Q155 26 146 26Q138 26 136 33ZM155 44 145 45Q136 46 136 52Q136 58.5 144 58.5Q155 58.5 155 47Z"/>
+      <path d="M215 31 204 33Q202 25.5 194.5 25.5Q187 25.5 187 30.5Q187 34.5 194 36L201 37.5Q216 40.5 216 51Q216 67.5 195.5 67.5Q176 67.5 174 52L185 50.5Q187 58.5 196 58.5Q204 58.5 204 53Q204 49 197 47.5L189 45.5Q175.5 42.5 175.5 31Q175.5 16.5 195 16.5Q212 16.5 215 31Z"/>
+    </g>
+  </g>
+</svg>
