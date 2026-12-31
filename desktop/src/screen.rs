@@ -242,9 +242,9 @@ impl App {
                         {
                             "Type to search common folders"
                         } else if w >= 920. {
-                            "Search filenames, e.g. fin rep"
+                            "Search file and folder names"
                         } else {
-                            "Try fin rep"
+                            "Try contract acme"
                         },
                     )
                     .size(18.)
@@ -357,7 +357,7 @@ impl App {
                 (
                     "Search",
                     "No matches.",
-                    "Atlas searches filenames only. Try a shorter fragment or ext:docx, then check the folder below each result.",
+                    "Try part of a file or folder name, or filter by extension with ext:docx.",
                 )
             } else if !self.page.message.is_empty() {
                 ("Search", self.page.message.as_str(), "")
@@ -365,10 +365,10 @@ impl App {
                 (
                     "Folder",
                     "Choose a local folder to begin",
-                    "Search filenames on this device. Press Ctrl+L to enter a path.",
+                    "Search file and folder names on this device. Press Ctrl+L to enter a path.",
                 )
             } else {
-                ("Search", "Search filenames", "")
+                ("Search", "Search file and folder names", "")
             };
             let y = r.center().y;
             let color = if image == "Error" { p.error } else { p.focus };
@@ -416,6 +416,7 @@ impl App {
             None
         };
         let mut open = false;
+        let query = atlas::Query::parse(&self.q).ok();
         ui.scope_builder(UiBuilder::new().max_rect(r.shrink(5.)), |ui| {
             if self.pending_query {
                 ui.disable();
@@ -449,14 +450,32 @@ impl App {
                     } else {
                         &self.root
                     };
-                    let difference = draw::difference(hit, &self.page.hits, scope);
+                    // Choose the outermost containing grant, as the worker's
+                    // plan does when collapsing overlapping locations.
+                    let grant = if self.locations.info.count() > 1 {
+                        self.locations
+                            .info
+                            .session
+                            .iter()
+                            .chain(self.locations.info.profile.selected())
+                            .map(|g| g.path.as_path())
+                            .filter(|root| hit.path.starts_with(root))
+                            .min_by_key(|p| p.components().count())
+                    } else {
+                        Some(self.root.as_path()).filter(|p| !p.as_os_str().is_empty())
+                    };
+                    let matched = query
+                        .as_ref()
+                        .zip(grant)
+                        .map(|(q, root)| q.matched_folders(&hit.path, root).join("  /  "))
+                        .unwrap_or_default();
                     let response = draw::row(
                         ui,
                         hit,
                         &self.page.hits,
                         scope,
                         !self.pending_query && Some(i) == self.selected,
-                        difference.as_deref(),
+                        &matched,
                         p,
                     );
                     if self.pending_query {
@@ -650,7 +669,7 @@ impl App {
                 self.page.indexed
             )
         } else if self.status.starts_with("Choose a local") {
-            "Filenames only".into()
+            "File and folder names".into()
         } else if self.status.starts_with("Folder unavailable.") {
             "Folder unavailable".into()
         } else {

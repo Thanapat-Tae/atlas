@@ -119,6 +119,9 @@ fn nfkc(input: &str) -> std::borrow::Cow<'_, str> {
     input.into()
 }
 fn fold(input: &str) -> String {
+    if input.bytes().all(|b| (33..=126).contains(&b)) {
+        return input.to_ascii_lowercase();
+    }
     normalize(&nfkc(input), |_, _, _| {})
 }
 
@@ -188,7 +191,25 @@ enum Pattern {
 }
 struct Term {
     exclude: bool,
+    plain: bool,
     pattern: Pattern,
+}
+impl Term {
+    fn in_name(&self, name: &str) -> bool {
+        match &self.pattern {
+            Pattern::Fragment(s) => name.contains(s),
+            Pattern::Extensions(values) => Path::new(name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| values.iter().any(|s| s == e)),
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Filename,
+    Mixed,
+    Folder,
 }
 pub struct Query {
     terms: Vec<Term>,
@@ -209,8 +230,10 @@ impl Query {
         let mut inside = false;
         let mut started = false;
         let mut literal = false;
+        let mut quoted = false;
         for ch in text.chars().chain(std::iter::once(' ')) {
             if ch == '"' {
+                quoted = true;
                 if !started {
                     literal = true;
                 }
@@ -225,6 +248,9 @@ impl Query {
                 }
                 let raw = fold(&token);
                 let exclude = !literal && raw.starts_with('-') && raw != "-";
+                // Quotes anywhere in a word keep it filename-only. Preserve the
+                // parser's existing leading-quote rule for explicit filters.
+                let plain = !std::mem::take(&mut quoted) && !exclude && !raw.contains(':');
                 let body = if exclude {
                     raw.strip_prefix('-').ok_or(Error::Empty)?
                 } else {
@@ -270,7 +296,11 @@ impl Query {
                     }
                     Pattern::Fragment(value.to_owned())
                 };
-                result.terms.push(Term { exclude, pattern });
+                result.terms.push(Term {
+                    exclude,
+                    plain,
+                    pattern,
+                });
                 started = false;
                 literal = false;
                 token.clear();
@@ -323,16 +353,121 @@ impl Query {
         spans
     }
     fn matches(&self, name: &str) -> bool {
-        self.terms.iter().all(|t| {
-            let found = match &t.pattern {
-                Pattern::Fragment(s) => name.contains(s),
-                Pattern::Extensions(values) => Path::new(name)
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| values.iter().any(|s| s == e)),
-            };
-            found != t.exclude
-        })
+        self.terms.iter().all(|t| t.in_name(name) != t.exclude)
+    }
+    fn groups(&self) -> &'static [Group] {
+        match self
+            .terms
+            .iter()
+            .filter(|t| !t.exclude && matches!(t.pattern, Pattern::Fragment(_)))
+            .count()
+        {
+            _ if !self.terms.iter().any(|t| t.plain) => &[Group::Filename],
+            1 => &[Group::Filename, Group::Folder],
+            _ => &[Group::Filename, Group::Mixed, Group::Folder],
+        }
+    }
+    fn in_group(&self, group: Group, name: &str, path: &Path, root: &Path) -> bool {
+        self.in_directory(group, name, path, root, &mut (None, 0))
+    }
+    // Each cursor pass owns at most one borrowed parent and a bit mask per
+    // root. A page, a new query or a changed snapshot invalidates them all.
+    fn in_directory<'a>(
+        &self,
+        group: Group,
+        name: &str,
+        path: &'a Path,
+        root: &Path,
+        prior: &mut (Option<&'a Path>, u32),
+    ) -> bool {
+        if group == Group::Filename {
+            return self.matches(name);
+        }
+        let mut filename = false;
+        // The parser caps the query at 32 terms. Keep only absent positive
+        // words and fold each component at most once, even for duplicates.
+        const { assert!(MAX_TERMS <= u32::BITS as usize) }
+        let mut missing = 0u32;
+        for (i, t) in self.terms.iter().enumerate() {
+            if t.in_name(name) != t.exclude {
+                filename |= !t.exclude && matches!(t.pattern, Pattern::Fragment(_));
+            } else if t.plain {
+                missing |= 1 << i;
+            } else {
+                return false;
+            }
+        }
+        if missing == 0 || filename != (group == Group::Mixed) {
+            return false;
+        }
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        if prior.0.is_none_or(|p| p.as_os_str() != parent.as_os_str()) {
+            let plain = self
+                .terms
+                .iter()
+                .enumerate()
+                .fold(0u32, |bits, (i, t)| bits | (u32::from(t.plain) << i));
+            *prior = (Some(parent), self.absent(path, root, plain, |_| {}));
+        }
+        missing & prior.1 == 0
+    }
+
+    /// Return the nearest contributing components for a visible result.
+    /// Work from the file towards its granted root, never beyond it.
+    pub fn matched_folders(&self, path: &Path, root: &Path) -> Vec<String> {
+        let mut clues = Vec::new();
+        if let Some(file) = path.file_name() {
+            let name = fold(&display_name(file));
+            let mut missing = 0;
+            for (i, term) in self.terms.iter().enumerate() {
+                if term.plain && !term.in_name(&name) {
+                    missing |= 1 << i;
+                }
+            }
+            if missing != 0
+                && self.absent(path, root, missing, |part| clues.push(part.to_owned())) != 0
+            {
+                clues.clear();
+            }
+        }
+        clues.reverse();
+        clues
+    }
+
+    fn absent(
+        &self,
+        path: &Path,
+        root: &Path,
+        mut missing: u32,
+        mut matched: impl FnMut(&str),
+    ) -> u32 {
+        if root.as_os_str().is_empty() {
+            return missing;
+        }
+        let Some(relative) = path.parent().and_then(|p| p.strip_prefix(root).ok()) else {
+            return missing;
+        };
+        // Include the granted folder itself, never its ancestors or a drive
+        // prefix. A plain word cannot span a separator.
+        for part in relative.iter().rev().chain(root.file_name()) {
+            let label = display_name(part);
+            let normalized = fold(&label);
+            let before = missing;
+            for (i, term) in self.terms.iter().enumerate() {
+                if missing & (1 << i) != 0 && term.in_name(&normalized) {
+                    missing &= !(1 << i);
+                }
+            }
+            if before != missing {
+                matched(&label);
+                if missing == 0 {
+                    return 0;
+                }
+            }
+        }
+        missing
     }
 }
 
@@ -625,54 +760,56 @@ impl Index {
         // Reserve the header, brackets and control characters. Limit even a
         // page of very long Windows paths to one 4 MiB response.
         let mut remaining = 4_194_304usize - 1024;
-        for e in &self.entries {
-            if cancelled() {
-                return None;
-            }
-            if !q.matches(&e.name) {
-                continue;
-            }
-            if !accessible(&e.path) {
-                result.unavailable += 1;
-                continue;
-            }
-            if !q.filters.is_empty() {
-                let mut metadata = None;
-                let include = q.filters.iter().try_fold(true, |ok, p| {
-                    if ok {
-                        p.matches(&e.path, &self.root, &mut metadata)
-                    } else {
-                        Some(false)
-                    }
-                });
-                if include != Some(true) {
-                    if include.is_none() {
-                        result.unavailable += 1;
-                    }
+        'groups: for &group in q.groups() {
+            for e in &self.entries {
+                if cancelled() {
+                    return None;
+                }
+                if !q.in_group(group, &e.name, &e.path, &self.root) {
                     continue;
                 }
-            }
-            result.total += 1;
-            if result.paths.len() < limit.min(MAX_RESULTS) && !result.message_limit {
-                let spans = e
-                    .path
-                    .file_name()
-                    .map(display_name)
-                    .map(|n| q.spans(&n))
-                    .unwrap_or_default();
-                // Two decimal offsets up to 20 digits, brackets and commas.
-                let size = encoded_size(&e.path) + 3 + 44 * spans.len();
-                if size > remaining {
-                    result.message_limit = true;
+                if !accessible(&e.path) {
+                    result.unavailable += 1;
                     continue;
                 }
-                remaining -= size;
-                result.name_ranges.push(spans);
-                result.paths.push(&e.path);
-            }
-            if result.total > MAX_RESULTS {
-                result.lower_bound = true;
-                break;
+                if !q.filters.is_empty() {
+                    let mut metadata = None;
+                    let include = q.filters.iter().try_fold(true, |ok, p| {
+                        if ok {
+                            p.matches(&e.path, &self.root, &mut metadata)
+                        } else {
+                            Some(false)
+                        }
+                    });
+                    if include != Some(true) {
+                        if include.is_none() {
+                            result.unavailable += 1;
+                        }
+                        continue;
+                    }
+                }
+                result.total += 1;
+                if result.paths.len() < limit.min(MAX_RESULTS) && !result.message_limit {
+                    let spans = e
+                        .path
+                        .file_name()
+                        .map(display_name)
+                        .map(|n| q.spans(&n))
+                        .unwrap_or_default();
+                    // Two decimal offsets up to 20 digits, brackets and commas.
+                    let size = encoded_size(&e.path) + 3 + 44 * spans.len();
+                    if size > remaining {
+                        result.message_limit = true;
+                        continue;
+                    }
+                    remaining -= size;
+                    result.name_ranges.push(spans);
+                    result.paths.push(&e.path);
+                }
+                if result.total > MAX_RESULTS {
+                    result.lower_bound = true;
+                    break 'groups;
+                }
             }
         }
         Some(result)

@@ -581,7 +581,7 @@ pub fn row(
     hits: &[Hit],
     root: &std::path::Path,
     selected: bool,
-    difference: Option<&str>,
+    matched: &str,
     p: Palette,
 ) -> Response {
     // A visible slot can represent a different file after a full refresh.
@@ -600,7 +600,11 @@ pub fn row(
         .to_string_lossy();
     // Use the full relative parent before visual truncation. Two immediate
     // parents can have the same name as well.
-    let label = if difference.is_some() {
+    let distinction_path = difference(hit, hits, root);
+    let difference = distinction_path.as_deref();
+    let label = if !matched.is_empty() {
+        format!("{} in {parent}, matched folder {matched}", hit.name)
+    } else if difference.is_some() {
         format!("{} in {parent}", hit.name)
     } else {
         hit.name.clone()
@@ -663,7 +667,32 @@ pub fn row(
         .unwrap_or_else(|| root.file_name().map(std::path::Path::new).unwrap_or(root));
     let folder = short.to_string_lossy().replace('\\', "  /  ");
     let original = difference.unwrap_or(&folder);
-    let mut path = shortened(ui, original, 14., name.width());
+    // Reserve a separate, highlighted slot for the search clue. Neither
+    // truncation nor a duplicate-name disambiguator can hide it.
+    let y = r.top() + 37.;
+    let mut path_x = x;
+    if !matched.is_empty() {
+        let only = original == matched;
+        let width = if only {
+            name.width()
+        } else {
+            name.width() * 0.48
+        };
+        let clue = shortened(ui, matched, 14., width - 8.);
+        let g = ui
+            .painter()
+            .layout_no_wrap(clue, FontId::proportional(14.), p.match_ink);
+        let bounds = rect(x, y - 9., g.size().x + 8., 18.);
+        ui.painter().rect_filled(bounds, 3., p.mark);
+        ui.painter()
+            .galley(pos2(x + 4., y - g.size().y / 2.), g, p.match_ink);
+        if only {
+            return res;
+        }
+        path_x = bounds.right() + 8.;
+    }
+    let width = (end - path_x).max(0.);
+    let mut path = shortened(ui, original, 14., width);
     if difference.is_some() && path != original {
         let parent = hit
             .path
@@ -676,12 +705,12 @@ pub fn row(
                 .filter(|h| h.name == hit.name)
                 .filter_map(|h| h.path.parent()?.to_str()),
         ) {
-            path = shortened(ui, &clue, 14., name.width());
+            path = shortened(ui, &clue, 14., width);
         }
     }
     text(
         ui,
-        pos2(x, r.top() + 37.),
+        pos2(path_x, y),
         path,
         14.,
         if difference.is_some() {

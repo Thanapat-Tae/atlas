@@ -2,7 +2,7 @@
 //! generation owns its cursor. No filenames, formatted rows or file handles
 //! are stored in the history. Five root bits and twenty row bits suffice.
 use super::*;
-use crate::{Pattern, Query, Results, display_name, encoded_size};
+use crate::{Group, Pattern, Query, Results, display_name, encoded_size};
 use std::{cmp::Reverse, collections::BinaryHeap, ops::Range};
 
 type Checked = (String, fs::Metadata);
@@ -98,7 +98,13 @@ impl Cursor {
         if prefix.is_none() {
             self.tier = self.tier.max(2);
         }
-        while self.tier < 3 && self.seen.len() < want {
+        // Preserve the three legacy filename tiers, then merge additional
+        // groups in the same deterministic name/path order across roots.
+        let groups = q.groups();
+        while self.seen.len() < want {
+            let Some(&group) = groups.get(usize::from(self.tier.saturating_sub(2))) else {
+                break;
+            };
             if self.ranges.is_empty() {
                 for idx in indexes {
                     let all = &idx.entries;
@@ -127,6 +133,7 @@ impl Cursor {
                 }
             }
             let mut positions = self.ranges.clone();
+            let mut parents = vec![(None, 0); indexes.len()];
             let mut wave = Vec::new();
             while !heap.is_empty() {
                 let take = (want - self.seen.len()).min(WAVE);
@@ -142,7 +149,15 @@ impl Cursor {
                     if let Some(k) = head(i, r) {
                         heap.push(k);
                     }
-                    if rank(name, prefix) == self.tier && q.matches(name) {
+                    if (group != Group::Filename || rank(name, prefix) == self.tier)
+                        && q.in_directory(
+                            group,
+                            name,
+                            path,
+                            &indexes.get(i)?.root,
+                            parents.get_mut(i)?,
+                        )
+                    {
                         wave.push(Candidate {
                             path,
                             key: (u32::try_from(i).ok()? << ROW_BITS) | u32::try_from(pos).ok()?,

@@ -379,6 +379,12 @@ impl App {
     fn loss_message(&self) -> &'static str {
         if self.replaced {
             "This file was replaced. Select it again."
+        } else if self.locations.restore.is_some() {
+            if self.paging.failed.is_some() {
+                "Could not check the selection. Rescan or choose a result."
+            } else {
+                "Checking selected file…"
+            }
         } else {
             "The selection changed. Choose a result to continue."
         }
@@ -467,9 +473,16 @@ impl App {
                 .position(|h| wanted.matches(h) && view.unique_path(h))
             {
                 self.selected = Some(i);
+                self.focus_row |= restore_focus && ctx.memory(|m| m.focused().is_none());
             } else {
                 self.lose_selection(ctx);
-                if self.locations.info.scanning || view.batch.is_some_and(|b| b.more) {
+                if view
+                    .hits
+                    .iter()
+                    .any(|h| h.path == wanted.path && h.id != wanted.id)
+                {
+                    self.replaced = true;
+                } else if self.locations.info.scanning || view.batch.is_some_and(|b| b.more) {
                     self.locations.restore = Some(wanted);
                 }
             }
@@ -488,6 +501,7 @@ impl App {
         } else {
             self.restore_viewport();
         }
+        self.resume_selection(ctx);
     }
     fn focused_row(&self, ctx: &Context) -> Option<usize> {
         let id = ctx.memory(|m| m.focused())?;

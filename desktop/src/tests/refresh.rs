@@ -1,6 +1,81 @@
 use super::*;
 
 #[test]
+fn split_refresh_requests_selection_immediately_without_arming_old_actions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let ctx = Context::default();
+    let (client, rx, _) = Client::isolated();
+    let mut app = App::from_client(&ctx, client);
+    app.publish(&ctx, chunk(1, 0, 200));
+    app.selected = Some(99);
+    let old = app.selected_hit().ok_or("selection")?.clone();
+    ctx.memory_mut(|m| m.request_focus(draw::row_id(&old)));
+    let mut head = chunk(2, 0, 24);
+    head.batch.as_mut().ok_or("batch")?.more = true;
+    app.publish(&ctx, head);
+    assert!(app.selected_hit().is_none());
+    assert_eq!(app.loss_message(), "Checking selected file…");
+    app.open(true);
+    app.open(false);
+    assert!(matches!(
+        rx.try_recv()?,
+        Some(Action::Fetch {
+            generation: 2,
+            offset: 24,
+            ..
+        })
+    ));
+    assert!(rx.try_recv().is_err());
+    app.integrate(&ctx, chunk(2, 24, 200));
+    assert!(app.focus_row);
+    assert!(app.selected_hit() == Some(&old));
+    let mut head = chunk(3, 0, 24);
+    head.batch.as_mut().ok_or("batch")?.more = true;
+    app.publish(&ctx, head);
+    let mut tail = chunk(3, 24, 200);
+    tail.hits.get_mut(99 - 24).ok_or("selection")?.id = "new".into();
+    app.integrate(&ctx, tail);
+    assert!(app.selected_hit().is_none());
+    assert!(app.loss_message().contains("replaced"));
+    Ok(())
+}
+
+#[test]
+fn mixed_result_identifies_matched_folder_in_long_paths() -> Result<(), Box<dyn std::error::Error>>
+{
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let (client, _, _) = Client::isolated();
+    let mut app = App::from_client(&ctx, client);
+    app.root = r"C:\Unrelated\Library".into();
+    app.q = "contract acme".into();
+    let mut page = chunk(1, 0, 2);
+    for (h, suffix) in page.hits.iter_mut().zip(["Finance", "Studio"]) {
+        h.name = "contract.docx".into();
+        h.path = app
+            .root
+            .join("a".repeat(90))
+            .join("Acme")
+            .join(suffix)
+            .join("z".repeat(90))
+            .join(&h.name);
+        h.spans = vec![[0, 8]];
+    }
+    app.publish(&ctx, page);
+    let out = frame(&mut app, &ctx, 1., Theme::Light, vec![]);
+    let tree = out.platform_output.accesskit_update.ok_or("tree")?;
+    assert_eq!(
+        tree.nodes
+            .iter()
+            .filter_map(|(_, n)| n.label())
+            .filter(|s| s.contains("matched folder Acme"))
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
 fn reverse_prefetch_starts_before_the_last_resident_batch() -> Result<(), Box<dyn std::error::Error>>
 {
     let ctx = Context::default();

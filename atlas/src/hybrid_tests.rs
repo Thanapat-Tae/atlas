@@ -41,6 +41,26 @@ fn collect(
     )
 }
 #[test]
+fn folder_words_follow_the_planned_scope_once() -> Outcome {
+    let root = fixture("ungranted")?;
+    let parent = root.join("Library");
+    let child = parent.join("Acme");
+    let blocked = child.join("Internal");
+    fs::create_dir_all(&blocked)?;
+    let file = child.join("contract.docx");
+    fs::write(&file, [])?;
+    fs::write(blocked.join("contract.txt"), [])?;
+    // collect builds the synthetic Users directory beside the first root.
+    let roots = [parent, child];
+    assert_eq!(
+        collect(&roots, &[blocked], "library contract acme")?,
+        [file]
+    );
+    assert!(collect(&roots, &[], "ungranted contract")?.is_empty());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+#[test]
 fn srch_6_global_before_truncation() -> Outcome {
     let root = fixture("rank")?;
     let a = root.join("First");

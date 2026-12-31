@@ -57,6 +57,14 @@ impl Paging {
     }
 }
 impl App {
+    // A refreshed first viewport can stop just before the current selection.
+    // Request its continuation in the same event turn, with only a path and
+    // identity as the restore key. No stale Hit remains actionable.
+    pub(super) fn resume_selection(&mut self, ctx: &Context) {
+        if self.locations.restore.is_some() && self.more() && self.paging.goal.is_none() {
+            self.ask(ctx, self.known());
+        }
+    }
     // A user can scroll far from the selected result without moving focus.
     // Track that viewport independently when a new snapshot replaces the list.
     pub(super) fn viewport_target(&mut self) -> Option<(ClickTarget, f32)> {
@@ -100,7 +108,7 @@ impl App {
                 if y > limit && self.more() {
                     self.paging.anchor = Some((target, delta));
                 }
-            } else if self.more() {
+            } else if self.more() && !self.page.hits.iter().any(|h| h.path == target.path) {
                 self.paging.anchor = Some((target, delta));
             }
         }
@@ -270,11 +278,20 @@ impl App {
                 self.selected = Some(self.paging.base + i);
                 self.focus_row = self.paging.restore_focus && ctx.memory(|m| m.focused().is_none());
                 self.ensure_visible();
+            } else if self
+                .page
+                .hits
+                .iter()
+                .any(|h| h.path == target.path && h.id != target.id)
+            {
+                self.replaced = true;
+                self.locations.restore = None;
             } else if !self.more() && !self.locations.info.scanning {
                 self.locations.restore = None;
             }
         }
         self.restore_viewport();
+        self.resume_selection(ctx);
         if let Some(i) = self.paging.goal {
             let goal = if self.more() {
                 i
