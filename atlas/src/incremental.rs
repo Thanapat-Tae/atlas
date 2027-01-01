@@ -257,11 +257,11 @@ impl Plan {
                 incoming.append(&mut subtree.entries);
             } else {
                 let entry = Entry::new(path.to_owned(), name, &meta);
-                used += cost(&entry);
-                if count + incoming.len() == max || used > bytes {
+                if count + incoming.len() == max || used + cost(&entry) > bytes {
                     capped = true;
                     break;
                 }
+                used += cost(&entry);
                 incoming.push(entry);
             }
         }
@@ -315,6 +315,7 @@ impl Plan {
         for path in unavailable_dirs {
             idx.mark_directory(path);
         }
+        idx.used_bytes = used;
         idx.skipped += skipped;
         idx.restricted += restricted;
         idx.unavailable += unavailable;

@@ -326,6 +326,10 @@ fn burst_duplicates_replacements_and_aliases() -> io::Result<()> {
     }
     assert!(plan.update(0, &mut idx, &removals, 100, MAX_STORAGE, || true)?);
     assert_eq!(idx.count(), 16);
+    assert_eq!(
+        idx.storage_bytes(),
+        idx.entries.iter().map(cost).sum::<usize>()
+    );
     let unsafe_path = root.join(r"EXCLUD~1\inside.txt");
     assert!(
         plan.update(
@@ -459,6 +463,10 @@ fn directory_return_restores_only_eligible_descendants() -> io::Result<()> {
     )?);
     assert_eq!(idx.count(), 2);
     assert_eq!(idx.unavailable, 0);
+    assert_eq!(
+        idx.storage_bytes(),
+        idx.entries.iter().map(cost).sum::<usize>()
+    );
     assert_eq!(idx.skipped, plan.scan(0, 100, |_| true)?.skipped);
     let moved = root.with_file_name(format!("atlas-replaced-{}", std::process::id()));
     fs::rename(&root, &moved)?;

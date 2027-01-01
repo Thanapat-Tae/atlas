@@ -137,6 +137,7 @@ impl Hints {
             root: g.path.clone(),
             identity: g.id.clone(),
             entries: Vec::new(),
+            used_bytes: 0,
             skipped: 0,
             restricted: 0,
             unavailable: 0,
@@ -194,6 +195,7 @@ impl Hints {
             feed(&mut u)?;
             let size = u64::from_le_bytes(u);
             feed(&mut u)?;
+            idx.used_bytes += path.as_os_str().len() + name.capacity() + size_of::<Entry>();
             idx.entries.push(Entry {
                 path,
                 name,

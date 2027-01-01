@@ -499,6 +499,9 @@ pub struct Index {
     #[cfg(windows)]
     identity: String,
     entries: Vec<Entry>,
+    // Maintained at insertion and at atomic delta commit. Avoid scanning a
+    // million paths merely to budget a single notification.
+    used_bytes: usize,
     pub skipped: usize,
     restricted: usize,
     unavailable: usize,
@@ -629,6 +632,7 @@ impl Index {
             #[cfg(windows)]
             identity: windows::identity(&root)?,
             entries: Vec::new(),
+            used_bytes: 0,
             skipped: 0,
             restricted: 0,
             unavailable: 0,
@@ -693,6 +697,7 @@ impl Index {
                     idx.capped = true;
                     break;
                 }
+                idx.used_bytes = used;
                 idx.entries.push(Entry::new(path, name, &meta));
             } else {
                 idx.skipped += 1;
@@ -754,10 +759,7 @@ impl Index {
         self.root == other.root && self.entries == other.entries
     }
     pub fn storage_bytes(&self) -> usize {
-        self.entries
-            .iter()
-            .map(|e| e.path.as_os_str().len() + e.name.capacity() + size_of::<Entry>())
-            .sum()
+        self.used_bytes
     }
     pub fn count(&self) -> usize {
         self.entries.len()
