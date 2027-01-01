@@ -343,3 +343,53 @@ fn burst_duplicates_replacements_and_aliases() -> io::Result<()> {
     );
     fs::remove_dir_all(root)
 }
+
+#[test]
+fn exhausted_budget_keeps_the_published_snapshot_intact() -> io::Result<()> {
+    let (root, plan) = fixture("transaction")?;
+    let file = root.join("kept.txt");
+    fs::write(&file, b"x")?;
+    let mut idx = plan.scan(0, 100, |_| true)?;
+    let batch = [
+        Change {
+            path: file.clone(),
+            kind: Modify,
+        },
+        Change {
+            path: root.join("later"),
+            kind: Add,
+        },
+    ];
+    let mut steps = 0;
+    let err = plan
+        .update(0, &mut idx, &batch, 100, MAX_STORAGE, || {
+            steps += 1;
+            steps == 1
+        })
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    assert!(idx.has_path(&file));
+    assert_eq!(idx.count(), 1);
+    fs::remove_dir_all(root)
+}
+
+#[test]
+fn exact_tilde_spelling_is_required_for_live_writes() -> io::Result<()> {
+    let (root, plan) = fixture("literal")?;
+    let file = root.join("log~1.txt");
+    fs::write(&file, b"x")?;
+    let mut idx = plan.scan(0, 100, |_| true)?;
+    let batch = [Change {
+        path: file.clone(),
+        kind: Modify,
+    }];
+    fs::write(&file, b"longer")?;
+    assert!(plan.update(0, &mut idx, &batch, 100, MAX_STORAGE, || true)?);
+    assert!(idx.has_path(&file));
+    fs::remove_file(file)?;
+    assert!(
+        plan.update(0, &mut idx, &batch, 100, MAX_STORAGE, || true)
+            .is_err()
+    );
+    fs::remove_dir_all(root)
+}
