@@ -938,3 +938,214 @@ fn revocation_supersedes_inflight_repair() -> io::Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn replay_survives_many_bounded_slices() -> io::Result<()> {
+    trial("slices", |t| {
+        t.specific()?;
+        let s = t.r.set.as_mut().ok_or_else(denied)?;
+        let initial = s.slots[0].snapshot.as_ref().ok_or_else(denied)?.count();
+        let now = Instant::now();
+        for i in 0..128 {
+            let path = t.docs.join(format!("new-{i}.txt"));
+            fs::write(&path, [])?;
+            s.slots[0].batch.push(atlas::Change {
+                path,
+                kind: atlas::ChangeKind::Add,
+            });
+        }
+        // A virtual budget, independent of filesystem speed. The first slice
+        // expires immediately. Later slices permit a handful of paths each.
+        let mut prior = initial;
+        for tick in 0..100 {
+            let mut credit = if tick == 0 { 0 } else { 20 };
+            let result = s.patch(0, 1000, now, || {
+                credit -= 1;
+                credit >= 0
+            });
+            if let Err(e) = result {
+                assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+            }
+            let current = s.slots[0].snapshot.as_ref().ok_or_else(denied)?.count();
+            assert!(current >= prior);
+            assert_eq!(current + s.slots[0].batch.len(), initial + 128);
+            if tick == 0 {
+                assert_eq!(current, initial)
+            }
+            prior = current;
+            if s.slots[0].batch.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(prior, initial + 128);
+        assert_eq!(s.slots[0].reserved.0, prior);
+        Ok(())
+    })
+}
+
+#[test]
+fn interrupted_busy_location_returns_capacity_to_quiet_peer() -> io::Result<()> {
+    trial("reservations", |t| {
+        let policy = t.r.policy.as_ref().ok_or_else(denied)?;
+        let mut p = Profile {
+            mode: Mode::Everywhere,
+            ..Profile::default()
+        };
+        for label in ["busy", "quiet"] {
+            let d = t.docs.join(label);
+            fs::create_dir(&d)?;
+            p.add(policy.grant(&d, "Folder")?)?;
+            fs::write(d.join("initial"), [])?;
+        }
+        let mut s = Set::new(policy.plan(&p, &Default::default()));
+        for i in 0..2 {
+            let idx = s.plan.scan_budget(i, 4, 8192, |_| true)?;
+            s.slots[i].reserved = (idx.count(), idx.storage_bytes());
+            s.slots[i].snapshot = Some(idx);
+            s.slots[i].watcher = Some(Watcher::start(&s.plan.roots[i].path)?);
+        }
+        let now = Instant::now();
+        for i in 1..=3 {
+            // Inject failed replay after reserving all available capacity.
+            s.slots[0].reserved = s.budget(0, 5);
+            s.slots[0].defer(now);
+            let path = s.plan.roots[1].path.join(format!("quiet-{i}"));
+            fs::write(&path, [])?;
+            s.slots[1].batch.push(atlas::Change {
+                path,
+                kind: atlas::ChangeKind::Add,
+            });
+            s.patch(1, 5, now, || true)?;
+            let quiet = s.slots[1].snapshot.as_ref().ok_or_else(denied)?;
+            assert_eq!(quiet.count(), 1 + i);
+            assert!(!quiet.capped);
+            for slot in &s.slots {
+                let idx = slot.snapshot.as_ref().ok_or_else(denied)?;
+                assert_eq!(slot.reserved, (idx.count(), idx.storage_bytes()));
+            }
+        }
+        assert_eq!(s.budget(usize::MAX, 5).0, 0);
+        let path = s.plan.roots[1].path.join("over");
+        fs::write(&path, [])?;
+        s.slots[1].batch.push(atlas::Change {
+            path,
+            kind: atlas::ChangeKind::Add,
+        });
+        s.patch(1, 5, now, || true)?;
+        assert!(s.slots[1].snapshot.as_ref().ok_or_else(denied)?.capped);
+        assert_eq!(s.slots[1].reserved.0, 4);
+        let path = s.plan.roots[0].path.join("initial");
+        fs::remove_file(&path)?;
+        s.slots[0].watcher = Some(Watcher::start(&s.plan.roots[0].path)?);
+        s.slots[0].catchup = None;
+        s.slots[0].batch.push(atlas::Change {
+            path,
+            kind: atlas::ChangeKind::Remove,
+        });
+        s.patch(0, 5, now, || true)?;
+        s.expand(5);
+        assert_eq!(s.todo.pop_front(), Some(1));
+        assert_eq!(s.allocation(1, 5).0, 5);
+        Ok(())
+    })
+}
+
+#[test]
+fn catchup_actions_revalidate_exact_targets() -> io::Result<()> {
+    trial("live-target", |t| {
+        t.specific()?;
+        let first = t.a.selected_hit().ok_or_else(denied)?.clone();
+        let exercise = |t: &mut Trial<'_>, hit: &Hit, live: bool| {
+            let _ = t.a.client.rx.try_iter().count();
+            let rev = t.a.client.current();
+            for copy in [true, false] {
+                t.r.command(Action::Open(hit.clone(), copy, rev))
+            }
+            let copies =
+                t.a.client
+                    .rx
+                    .try_iter()
+                    .filter_map(|v| match v {
+                        News::Copy(_, p) => Some(p),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+            let shown = REVEALED.take();
+            if live {
+                assert_eq!(copies, [copy_path(hit)]);
+                assert_eq!(shown, Some(hit.path.clone()));
+            } else {
+                assert!(copies.is_empty());
+                assert_eq!(shown, None);
+            }
+        };
+        let slot = &mut t.r.set.as_mut().ok_or_else(denied)?.slots[0];
+        slot.defer(Instant::now());
+        exercise(t, &first, true);
+        // Hold the old identity at a different spelling to rule out file ID reuse.
+        fs::rename(&first.path, t.docs.join("retired"))?;
+        exercise(t, &first, false);
+        fs::write(&first.path, b"replacement")?;
+        exercise(t, &first, false);
+        let secret = t.docs.join("confidential");
+        fs::create_dir(&secret)?;
+        let child = secret.join("alpha inside");
+        fs::write(&child, [])?;
+        t.r.command(Action::Refresh);
+        t.settle()?;
+        let hidden =
+            t.a.page
+                .hits
+                .iter()
+                .find(|v| v.path == child)
+                .ok_or_else(denied)?
+                .clone();
+        t.a.configure(Edit::Exclude(secret));
+        t.settle()?;
+        t.r.set.as_mut().ok_or_else(denied)?.slots[0].defer(Instant::now());
+        exercise(t, &hidden, false);
+        let remaining = t.a.page.hits.first().ok_or_else(denied)?.clone();
+        t.r.command(Action::Forget(t.docs.clone()));
+        exercise(t, &remaining, false);
+        Ok(())
+    })
+}
+#[test]
+fn stale_scan_cannot_charge_replacement_or_revive_paused_work() -> io::Result<()> {
+    trial("scan-owner", |t| {
+        t.specific()?;
+        t.r.command(Action::Refresh);
+        t.r.launch();
+        assert_eq!(t.r.running, 1);
+        t.r.command(Action::Pause(true));
+        let s = t.r.set.as_ref().ok_or_else(denied)?;
+        let before = s.slots[0].reserved;
+        let idx = s.slots[0].snapshot.as_ref().ok_or_else(denied)?;
+        assert_eq!(before, (idx.count(), idx.storage_bytes()));
+        assert!(!s.slots[0].active);
+        t.settle()?;
+        let s = t.r.set.as_ref().ok_or_else(denied)?;
+        assert_eq!(s.waiting, 0);
+        assert_eq!(s.slots[0].reserved, before);
+        // Simulate a current failed scan, separate from the cancelled generation.
+        t.r.paused = false;
+        let s = t.r.set.as_mut().ok_or_else(denied)?;
+        s.slots[0].active = true;
+        s.slots[0].reserved = (100, 65536);
+        s.waiting = 1;
+        t.r.running = 1;
+        t.r.tx
+            .send(Done {
+                index: 0,
+                stop: s.stop.clone(),
+                result: Err(denied()),
+            })
+            .map_err(|_| denied())?;
+        t.r.update();
+        let s = t.r.set.as_ref().ok_or_else(denied)?;
+        assert_eq!(s.slots[0].reserved, (0, 0));
+        assert!(!s.slots[0].active);
+        assert!(!s.busy());
+        Ok(())
+    })
+}
