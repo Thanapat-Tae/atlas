@@ -609,7 +609,7 @@ impl Index {
         };
         let name = fold(&display_name(raw));
         self.entries
-            .binary_search_by(|e| e.name.cmp(&name).then(e.path.as_path().cmp(path)))
+            .binary_search_by(|e| e.name.cmp(&name).then_with(|| e.path.as_path().cmp(path)))
             .is_ok()
     }
     fn walk_filtered(
@@ -618,7 +618,7 @@ impl Index {
         bytes: usize,
         depth: usize,
         mut keep: impl FnMut(usize) -> bool,
-        allow: impl Fn(&Path) -> bool,
+        mut allow: impl FnMut(&Path) -> bool,
     ) -> io::Result<Self> {
         let root = folder(root)?;
         if root.ancestors().any(|p| {
@@ -704,7 +704,7 @@ impl Index {
             }
         }
         idx.entries
-            .sort_unstable_by(|a, b| a.name.cmp(&b.name).then(a.path.cmp(&b.path)));
+            .sort_unstable_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
         if idx.offline() {
             return Err(io::ErrorKind::NotFound.into());
         }

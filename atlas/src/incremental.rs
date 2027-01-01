@@ -123,6 +123,11 @@ impl Plan {
         let mut skipped = 0;
         let mut unavailable = 0;
         let mut unavailable_dirs = Vec::new();
+        // Group sibling metadata reads within this transaction. Validate the
+        // entire parent chain and list permission, then check the binding again
+        // before committing. Never reuse these proofs for delivery or actions.
+        let share_parents = touched.len() > 3;
+        let mut parents = BTreeMap::new();
         for (path, kind) in touched {
             if !keep() {
                 return Err(interrupted());
@@ -150,9 +155,18 @@ impl Plan {
                 continue;
             }
             let parent = path.parent().ok_or_else(denied)?;
-            let current = folder(parent)
-                .and_then(|_| windows::open(parent, true))
-                .and_then(|_| fs::symlink_metadata(path));
+            let current = (|| {
+                if !share_parents {
+                    folder(parent)?;
+                    windows::open(parent, true)?;
+                    return fs::symlink_metadata(path);
+                }
+                if let std::collections::btree_map::Entry::Vacant(slot) = parents.entry(parent) {
+                    folder(parent)?;
+                    slot.insert(windows::identity(parent)?);
+                }
+                fs::symlink_metadata(path)
+            })();
             match current {
                 Ok(meta) if !skip(&meta) && (meta.is_file() || meta.is_dir()) => {
                     if meta.is_dir() && windows::open(path, true).is_err() {
@@ -263,6 +277,15 @@ impl Plan {
                 }
                 used += cost(&entry);
                 incoming.push(entry);
+            }
+        }
+        for (parent, identity) in parents {
+            if !keep() {
+                return Err(interrupted());
+            }
+            folder(parent)?;
+            if windows::identity(parent)? != identity {
+                return Err(denied());
             }
         }
         if !self.valid(n) {

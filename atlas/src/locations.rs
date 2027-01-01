@@ -482,13 +482,29 @@ impl Plan {
         if !self.valid(n) {
             return Err(denied());
         }
+        // Use the same sibling policy proof as the hint reader. Only the
+        // lexical decision is shared, never access, identity or metadata.
+        let mut parent = PathBuf::new();
+        let mut plain = false;
         let idx = Index::walk_filtered(
             &g.path,
             limit.min(MAX_ENTRIES),
             bytes.min(MAX_STORAGE),
             MAX_DEPTH,
             keep,
-            |p| self.allows(g, p),
+            |p| {
+                let Some(dir) = p.parent() else { return false };
+                if parent.as_os_str() != dir.as_os_str() {
+                    plain = self.plain_children(g, dir);
+                    parent = dir.to_owned();
+                }
+                if plain {
+                    p.file_name()
+                        .is_some_and(|v| !v.eq_ignore_ascii_case("AtlasAlpha-v1"))
+                } else {
+                    self.allows(g, p)
+                }
+            },
         )?;
         if idx.identity != g.id || !self.valid(n) {
             return Err(denied());
