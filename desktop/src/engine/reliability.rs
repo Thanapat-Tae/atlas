@@ -1080,6 +1080,10 @@ fn catchup_actions_revalidate_exact_targets() -> io::Result<()> {
             }
         };
         let slot = &mut t.r.set.as_mut().ok_or_else(denied)?.slots[0];
+        slot.batch = arriving(&t.docs, 0, 16)?;
+        slot.slicing = true;
+        exercise(t, &first, true);
+        let slot = &mut t.r.set.as_mut().ok_or_else(denied)?.slots[0];
         slot.defer(Instant::now());
         exercise(t, &first, true);
         // Hold the old identity at a different spelling to rule out file ID reuse.
@@ -1100,9 +1104,25 @@ fn catchup_actions_revalidate_exact_targets() -> io::Result<()> {
                 .find(|v| v.path == child)
                 .ok_or_else(denied)?
                 .clone();
+        let replacement =
+            t.a.page
+                .hits
+                .iter()
+                .find(|h| h.path == first.path)
+                .ok_or_else(denied)?
+                .clone();
+        let slot = &mut t.r.set.as_mut().ok_or_else(denied)?.slots[0];
+        slot.batch = arriving(&t.docs, 16, 16)?;
+        slot.slicing = true;
+        fs::remove_file(&replacement.path)?;
+        exercise(t, &replacement, false);
+        fs::write(&replacement.path, b"returned")?;
         t.a.configure(Edit::Exclude(secret));
         t.settle()?;
-        t.r.set.as_mut().ok_or_else(denied)?.slots[0].defer(Instant::now());
+        let slot = &mut t.r.set.as_mut().ok_or_else(denied)?.slots[0];
+        slot.batch = arriving(&t.docs, 32, 16)?;
+        slot.slicing = true;
+        slot.defer(Instant::now());
         exercise(t, &hidden, false);
         let remaining = t.a.page.hits.first().ok_or_else(denied)?.clone();
         t.r.command(Action::Forget(t.docs.clone()));
@@ -1147,5 +1167,193 @@ fn stale_scan_cannot_charge_replacement_or_revive_paused_work() -> io::Result<()
         assert!(!s.slots[0].active);
         assert!(!s.busy());
         Ok(())
+    })
+}
+
+// The production continuation decides whether a whole transaction fits.
+// Give successful test slices a fixed cost, independent of filesystem speed.
+impl Set {
+    fn patch(
+        &mut self,
+        n: usize,
+        limit: usize,
+        now: Instant,
+        keep: impl FnMut() -> bool,
+    ) -> io::Result<bool> {
+        self.apply_slice(n, limit, now, keep, || COALESCE / 4)
+    }
+}
+
+fn arriving(root: &Path, start: usize, count: usize) -> io::Result<Vec<atlas::Change>> {
+    (start..start + count)
+        .map(|i| {
+            let path = root.join(format!("new-{i}.txt"));
+            fs::write(&path, [])?;
+            Ok(atlas::Change {
+                path,
+                kind: atlas::ChangeKind::Add,
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn one_interruption_recovers_while_files_keep_arriving() -> io::Result<()> {
+    for per in [10, 40, 120] {
+        trial("steady", |t| {
+            t.specific()?;
+            let s = t.r.set.as_mut().ok_or_else(denied)?;
+            let initial = s.slots[0].reserved.0;
+            // At 120 per turn even 60, 90, 135 and three full slices
+            // cover the 840 arrivals including the interrupted transaction.
+            for turn in 0..15 {
+                let now = Instant::now();
+                s.slots[0].observe(Ok(arriving(&t.docs, turn * per, per)?), now);
+                assert!(!s.slots[0].missed);
+                let result = s.patch(0, 100_000, now, || turn != 5);
+                if turn == 5 {
+                    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+                    assert_eq!(s.slots[0].batch.len(), per);
+                } else {
+                    assert!(result?);
+                }
+                let slot = &s.slots[0];
+                let idx = slot.snapshot.as_ref().ok_or_else(denied)?;
+                assert_eq!(slot.reserved, (idx.count(), idx.storage_bytes()));
+                assert_eq!(idx.count() + slot.batch.len(), initial + (turn + 1) * per);
+                if !(5..11).contains(&turn) {
+                    assert!(slot.batch.is_empty(), "turn {turn}, rate {per}");
+                    assert!(!slot.slicing);
+                }
+            }
+            let truth = s
+                .plan
+                .scan_budget(0, 100_000, atlas::MAX_STORAGE, |_| true)?;
+            assert!(s.slots[0].snapshot.as_ref().unwrap().same_snapshot(&truth));
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+fn paired_roots(t: &mut Trial<'_>) -> io::Result<()> {
+    let quiet = t.docs.with_file_name("quiet");
+    fs::create_dir(&quiet)?;
+    t.a.configure(Edit::TestRoots(vec![t.docs.clone(), quiet.clone()]));
+    t.settle()?;
+    t.type_alpha()?;
+    let s = t.r.set.as_ref().ok_or_else(denied)?;
+    assert_eq!(s.slots.len(), 2);
+    assert_eq!(s.plan.roots[0].path, t.docs);
+    assert_eq!(s.plan.roots[1].path, quiet);
+    Ok(())
+}
+#[test]
+fn repeated_interruptions_keep_prefix_and_yield_to_peer() -> io::Result<()> {
+    trial("pressure", |t| {
+        paired_roots(t)?;
+        let s = t.r.set.as_mut().ok_or_else(denied)?;
+        let quiet = s.plan.roots[1].path.clone();
+        let base = s.slots[0].reserved;
+        let peer = s.slots[1].reserved.0;
+        let now = Instant::now();
+        // Retry the same uncommitted prefix. Cancel in mid-batch,
+        // then exhaust two more turns while the other root progresses.
+        for i in 0..3 {
+            s.slots[0].observe(Ok(arriving(&t.docs, 32 * i, 32)?), now);
+            s.slots[1].observe(Ok(arriving(&quiet, i, 1)?), now);
+            let mut credit = 3;
+            let err = s
+                .patch(0, 100_000, now, || {
+                    credit -= 1;
+                    credit >= 0
+                })
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+            assert_eq!(s.slots[0].reserved, base);
+            assert_eq!(s.slots[0].batch.len(), 32 * (i + 1));
+            assert!(s.checking());
+            assert!(s.patch(1, 100_000, now, || true)?);
+            assert_eq!(s.slots[1].reserved.0, peer + i + 1);
+        }
+        // A nearly exhausted turn should not double straight back to
+        // the failing size. Fast turns can reclaim the remaining capacity.
+        assert_eq!(s.slots[0].quantum, 4);
+        assert!(s.apply_slice(0, 100_000, now, || true, || COALESCE * 9 / 10)?);
+        assert!(s.slots[0].quantum < 8);
+        assert!(s.slots[0].batch[0].path.ends_with("new-4.txt"));
+        // Allow the same six recovery turns after the second expiry.
+        for step in 3..18 {
+            s.slots[0].observe(Ok(arriving(&t.docs, 32 * step, 32)?), now);
+            let expire = step == 11;
+            let res = s.patch(0, 100_000, now, || !expire);
+            if expire {
+                assert_eq!(res.unwrap_err().kind(), io::ErrorKind::Interrupted);
+            } else {
+                assert!(res?);
+            }
+            let slot = &s.slots[0];
+            assert_eq!(slot.reserved.0 + slot.batch.len(), base.0 + 32 * (step + 1));
+            if step == 10 || step == 17 {
+                assert!(slot.batch.is_empty());
+            }
+        }
+        assert!(!s.checking());
+        Ok(())
+    })
+}
+
+#[test]
+fn overload_reports_partial_and_repairs_without_blocking_quiet_root() -> io::Result<()> {
+    trial("overload", |t| {
+        paired_roots(t)?;
+        let scans = t.r.scans;
+        let s = t.r.set.as_mut().ok_or_else(denied)?;
+        let peer = s.slots[1].reserved.0;
+        let quiet = s.plan.roots[1].path.clone();
+        let now = Instant::now();
+        // Drive intake directly. Overflow the accumulated queue with
+        // individually legal bursts while the first slice is stalled.
+        s.slots[0].watcher = None;
+        s.slots[0].observe(Ok(arriving(&t.docs, 0, 600)?), now);
+        assert_eq!(
+            s.patch(0, 100_000, now, || false).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(s.slots[0].batch.len(), 600);
+        s.slots[0].observe(Ok(arriving(&t.docs, 600, 600)?), now);
+        assert!(s.slots[0].missed && s.slots[0].batch.is_empty());
+        s.slots[1].observe(Ok(arriving(&quiet, 0, 1)?), now);
+        s.slots[1].due = Some(now);
+        t.r.update();
+        let s = t.r.set.as_ref().ok_or_else(denied)?;
+        assert_eq!(t.r.scans, scans + 1);
+        assert_eq!(s.slots[1].reserved.0, peer + 1);
+        assert!(s.checking());
+        typing::frame(&mut t.a, &t.r.core.ctx, vec![]);
+        assert!(t.a.page.status.contains("Partial"));
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            t.settle()?;
+            let s = t.r.set.as_ref().ok_or_else(denied)?;
+            if !s.checking() && s.slots[0].batch.is_empty() {
+                let slot = &s.slots[0];
+                assert!(slot.watcher.is_some() && !slot.missed);
+                for i in [0, 1] {
+                    let truth = s
+                        .plan
+                        .scan_budget(i, 100_000, atlas::MAX_STORAGE, |_| true)?;
+                    let idx = s.slots[i].snapshot.as_ref().ok_or_else(denied)?;
+                    assert!(idx.same_snapshot(&truth));
+                    assert_eq!(s.slots[i].reserved, (idx.count(), idx.storage_bytes()));
+                }
+                assert_eq!(t.r.scans, scans + 1);
+                return Ok(());
+            }
+            if Instant::now() >= end {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     })
 }

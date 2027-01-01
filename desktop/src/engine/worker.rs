@@ -540,12 +540,13 @@ impl Set {
         }
         dirty
     }
-    fn patch(
+    fn apply_slice(
         &mut self,
         n: usize,
         limit: usize,
         now: Instant,
         keep: impl FnMut() -> bool,
+        elapsed: impl FnOnce() -> Duration,
     ) -> io::Result<bool> {
         let (max, bytes) = self.budget(n, limit);
         let slot = &mut self.slots[n];
@@ -579,12 +580,22 @@ impl Set {
             result => result?,
         };
         slot.slow = 0;
-        if count == slot.quantum {
-            slot.quantum = (slot.quantum + 1).min(SLICE);
-        }
         slot.batch.drain(..count);
         slot.slicing = !slot.batch.is_empty();
         if slot.slicing {
+            // A full prefix committed. Tiny retries still pay the fixed cost
+            // of checking scope and publishing a page. Regain throughput even
+            // if new arrivals never let the queue empty. Leave headroom for
+            // jitter and probe more gently near the deadline.
+            let spent = elapsed();
+            let step = if spent <= COALESCE * 2 / 5 {
+                count
+            } else if spent <= COALESCE * 3 / 5 {
+                count.div_ceil(2)
+            } else {
+                count.div_ceil(8)
+            };
+            slot.quantum = (count + step).min(SLICE);
             slot.due = Some(now)
         } else {
             slot.quantum = SLICE;
@@ -1445,9 +1456,16 @@ impl Runner<'_> {
                     };
                     let start = Instant::now();
                     let prior = s.slots[n].reserved;
-                    let updated = s.patch(n, limit, now, || {
-                        self.core.pending.load(Ordering::Acquire) == 0 && start.elapsed() < COALESCE
-                    });
+                    let updated = s.apply_slice(
+                        n,
+                        limit,
+                        now,
+                        || {
+                            self.core.pending.load(Ordering::Acquire) == 0
+                                && start.elapsed() < COALESCE
+                        },
+                        || start.elapsed(),
+                    );
                     match updated {
                         Ok(false) => continue,
                         Ok(true) => {
