@@ -3,25 +3,25 @@
 </p>
 
 <p align="center">
-  <strong>Find the right file, even if you remember only part of its name.</strong><br>
-  Atlas searches filenames and metadata offline on Windows 11. Your files stay on your PC.
+  <strong>Find the right file, even if you only remember part of its name or folder.</strong><br>
+  Atlas searches filenames, folder names and metadata offline on Windows 11. Your files stay on your PC.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Thanapat-Tae/atlas/releases/tag/v0.1.0"><img src="./docs/badges/stable.svg" alt="Stable v0.1.0"></a>
+  <a href="https://github.com/Thanapat-Tae/atlas/releases/tag/v0.2.0"><img src="./docs/badges/stable.svg" alt="Stable v0.2.0"></a>
   <a href="#get-started"><img src="./docs/badges/platform.svg" alt="Windows 11 x64"></a>
   <a href="./rust-toolchain.toml"><img src="./docs/badges/rust.svg" alt="Rust 1.95"></a>
   <a href="./LICENSE"><img src="./docs/badges/license.svg" alt="MIT License"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0/Atlas-0.1.0-win-x64-portable.zip"><img src="./docs/download-windows.svg" alt="Download for Windows"></a><br>
-  <a href="https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0/Atlas-0.1.0-win-x64-portable.zip">Portable ZIP · 8.0 MiB</a> · <a href="https://github.com/Thanapat-Tae/atlas/releases/tag/v0.1.0">Release notes</a> · <a href="https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0/SHA256SUMS.txt">SHA-256</a>
+  <a href="https://github.com/Thanapat-Tae/atlas/releases/download/v0.2.0/Atlas-0.2.0-win-x64-portable.zip"><img src="./docs/download-windows.svg" alt="Download for Windows"></a><br>
+  <a href="https://github.com/Thanapat-Tae/atlas/releases/download/v0.2.0/Atlas-0.2.0-win-x64-portable.zip">Portable ZIP · 8.1 MiB</a> · <a href="https://github.com/Thanapat-Tae/atlas/releases/tag/v0.2.0">Release notes</a> · <a href="https://github.com/Thanapat-Tae/atlas/releases/download/v0.2.0/SHA256SUMS.txt">SHA-256</a>
 </p>
 
 ## Screenshots
 
-Atlas 0.1.0 shows the full path of the selected file in **File details**. Here, Studio and Finance each contain a file named `Budget.xlsx`. Select either screenshot to see the same search at full size.
+Studio and Finance each contain a file named `Budget.xlsx`. Check **File details** for the full path before choosing a copy. Select either screenshot from v0.1.0 to see the search at full size.
 
 | Light mode | Dark mode |
 | :---: | :---: |
@@ -29,20 +29,18 @@ Atlas 0.1.0 shows the full path of the selected file in **File details**. Here, 
 
 ## Get started
 
-**The download above is v0.1.0.** The source on this branch is for v0.2.0. Changes to folder matching, saved results, sign-in and the tray below apply to the 0.2.0 source build.
+**Upgrading?** Quit Atlas first, including any copy in the tray. Keep a private backup of the entire `%LOCALAPPDATA%\AtlasAlpha-v1` folder and extract the new version into a separate folder. See [upgrade and rollback](#upgrade-and-rollback).
 
-**Upgrading from RC7?** Close Atlas and privately back up the entire `%LOCALAPPDATA%\AtlasAlpha-v1` folder before launching v0.1.0. RC7 cannot read the new exclusion records. See [upgrade and rollback](https://github.com/Thanapat-Tae/atlas/releases/tag/v0.1.0#upgrade-and-rollback).
-
-1. Download the [Windows 11 x64 portable ZIP](https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0/Atlas-0.1.0-win-x64-portable.zip) and compare its [SHA-256 checksum](https://github.com/Thanapat-Tae/atlas/releases/download/v0.1.0/SHA256SUMS.txt) with the output of `Get-FileHash .\Atlas-0.1.0-win-x64-portable.zip` in PowerShell. A working OpenGL driver is required. You don't need an installer or Rust.
+1. Download the [Windows 11 x64 portable ZIP](https://github.com/Thanapat-Tae/atlas/releases/download/v0.2.0/Atlas-0.2.0-win-x64-portable.zip). In PowerShell, run `Get-FileHash .\Atlas-0.2.0-win-x64-portable.zip` from the download folder and compare the result with the [SHA-256 checksum](https://github.com/Thanapat-Tae/atlas/releases/download/v0.2.0/SHA256SUMS.txt). A working OpenGL driver is required. You don't need an installer or Rust.
 2. Choose **Extract All** to unpack all six files into a new folder. Close any other copies of Atlas and open **Atlas.exe**.
 3. Type part of a filename. On first use, Atlas searches eligible local Desktop, Documents, Downloads, Pictures, Music and Videos folders for this session. To search just one folder, press <kbd>Ctrl</kbd> + <kbd>L</kbd> before typing.
 
 > [!IMPORTANT]
-> The v0.1.0 portable build is unsigned. Keep Windows protections enabled. Stop if the checksum differs, Windows shows a security warning or the app requests administrator access. See the [release notes](https://github.com/Thanapat-Tae/atlas/releases/tag/v0.1.0) for testing limits.
+> The v0.2.0 portable build is unsigned. Keep Windows protections enabled. Stop if the checksum differs, Windows shows a security warning or the app requests administrator access. See the [release notes](https://github.com/Thanapat-Tae/atlas/releases/tag/v0.2.0) for testing limits.
 
 ## Find the right copy
 
-In 0.2.0, type `contract acme` or `acme contract` to find `Acme\contract.docx`. Plain words can match different folders within the selected location. Files matching every word in the filename come first, then mixed matches, then matches entirely in folders. The result is always a file. Quoted phrases, exclusions and `name:` still check filenames. For the v0.1.0 download, use `contract folder:Acme` because plain words match only the filename. Neither version reads document text.
+Type `contract acme` or `acme contract` to find `Acme\contract.docx`. Atlas checks the filename and folders within the selected location. Files matching every word in the filename come first, followed by mixed matches and then folder-only matches. Each result is a file. Quoted phrases, negative terms and `name:` apply to filenames. Atlas does not read document text.
 
 | Search | Finds |
 | --- | --- |
@@ -63,7 +61,7 @@ While Atlas is running, the shortcut brings its window forward and focuses searc
 
 If the shortcut is unavailable, record another combination or use **Retry** when offered. To turn it off, choose **Disable shortcut** in the same panel.
 
-### Tray and sign-in in 0.2.0
+### Tray and sign-in
 
 Closing the window exits Atlas by default. Minimize keeps it on the taskbar. In **Settings → Tray and sign-in**, you can choose to leave Atlas running when you close the window. Use the tray menu to show Atlas, open Settings or choose **Quit Atlas**. Reopening the desktop application asks the current instance to show its window. If Windows keeps another app in front, switch to Atlas manually. The command-line tool works separately.
 
@@ -93,7 +91,7 @@ Open **Locations** to save common folders across restarts. Existing settings tak
 
 ### Coverage and exclusions
 
-In 0.1.0, **This PC** can include folders such as `Projects\Windows` and `Projects\Cache`. Atlas still skips protected paths, reserved system locations, other profiles, links and offline files. **Locations** shows why coverage is partial. A skipped folder counts once, regardless of how many files it contains. The index has size and depth limits.
+**This PC** can include folders such as `Projects\Windows` and `Projects\Cache`. Atlas skips protected paths, reserved system locations, other profiles, links and offline files. **Locations** shows why coverage is partial. A skipped folder counts once, regardless of how many files it contains. The index has size and depth limits.
 
 In 0.2.0, explicitly saved locations can show checked results while a fresh scan catches up with changes made while Atlas was closed. Results are partial until this finishes. Atlas watches for edits and can check a location again if notifications are lost. Press **F5** to rescan manually. Keep an eye on **Locations** if a drive is disconnected or live updates are unavailable.
 
@@ -101,13 +99,21 @@ Results load in batches. Scrolling can pause while Atlas verifies paths. A resca
 
 Exclusions protect the original path and the identified folder if it moves within covered local locations. An older path-only exclusion or a missing identity can pause searches. In **Locations**, use **Confirm this folder** for a path-only record after checking the folder. If it moved, exclude its new location first. Restore a missing folder and rescan. Remove an exclusion only when you intend to allow access.
 
-Close Atlas before switching versions. Extract each ZIP to a different folder. Upgrading the application leaves the shared data in place. RC7 cannot read the new exclusion records. For rollback, keep a private copy of the entire data folder from before the upgrade. Restore it only after reviewing every old location and exclusion. Old settings can grant access you have since revoked. Never reset locations to bypass the format check.
+## Command line
+
+From the extracted folder, run `.\atlas-cli.exe search "C:\Example" "budget ext:xlsx" --json` with a folder you intend to search. The CLI scans that folder on each call. **Desktop exclusions do not apply to the CLI.** JSON includes paths and filename match positions. Check the coverage fields before assuming a file is missing. Exit code 4 can mean partial coverage.
+
+`serve` reuses its initial scan. Restart it to discover new or moved files. The `--live` option cancels older queries without refreshing the index. Review paths before sharing CLI output with an online service.
+
+## Upgrade and rollback
+
+Close Atlas before switching versions. Keep each version in a separate folder. Before downgrading, turn off sign-in and tray operation in v0.2.0 and quit Atlas. v0.1.0 ignores the new index snapshots. RC7 cannot read the current exclusion records. Restore a complete backup only after checking that every saved location and exclusion is still appropriate. Old settings can restore access you revoked. Never reset locations to bypass a format check.
 
 ## Local data and recovery
 
 Use one copy of Atlas at a time. Copies share settings and index data under `%LOCALAPPDATA%\AtlasAlpha-v1`. These records can contain filenames, paths and folder identities.
 
-The 0.2.0 source keeps the v0.1.0 location format. A private `previous-settings.v1` copy of the first saved configuration can remain alongside the current preferences. Atlas never restores that copy automatically. The `index-*.v2` files hold disposable names and metadata for saved locations. A damaged snapshot can be rebuilt independently. Search text and temporary locations are never saved in it. Downgrading ignores the new snapshots. Turn off sign-in and tray operation before downgrading and review all permissions.
+Atlas v0.2.0 keeps the v0.1.0 location format. A private `previous-settings.v1` copy of the first saved configuration can remain alongside the current preferences. Atlas never restores that copy automatically. The `index-*.v2` files hold disposable names and metadata for saved locations. A damaged snapshot can be rebuilt independently. Search text and temporary locations are never saved in it.
 
 - **Locked data.** An index lock can delay saving. For a lock at startup or a settings lock, close other copies and restart after the lock clears.
 - **Damaged saved data.** Close other copies and restart first. Use **Settings → Recover saved locations → Reset locations** only if you intend to reset your choices. Restart and select folders again. If recovery is blocked, stop and preserve the records privately.
