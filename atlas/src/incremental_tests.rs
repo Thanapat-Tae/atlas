@@ -393,3 +393,82 @@ fn exact_tilde_spelling_is_required_for_live_writes() -> io::Result<()> {
     );
     fs::remove_dir_all(root)
 }
+
+#[test]
+fn directory_return_restores_only_eligible_descendants() -> io::Result<()> {
+    let (root, plan) = fixture("directoryreturn")?;
+    let d = root.join("Shared");
+    let e = root.join("Excluded");
+    let child = d.join("offline");
+    fs::create_dir_all(&child)?;
+    let allowed = d.join("returned.txt");
+    let hidden = child.join("hidden.txt");
+    fs::write(&allowed, [])?;
+    fs::write(&hidden, [])?;
+    fs::write(e.join("excluded.txt"), [])?;
+    // Local generated files only. FILE_ATTRIBUTE_OFFLINE is a marker here,
+    // not a placeholder managed by a sync client.
+    let attr = |arg: &str, path: &Path| -> io::Result<()> {
+        use std::os::windows::process::CommandExt;
+        if !std::process::Command::new("attrib.exe")
+            .creation_flags(0x08000000)
+            .arg(arg)
+            .arg(path)
+            .status()?
+            .success()
+        {
+            return Err(denied());
+        }
+        Ok(())
+    };
+    let mut idx = plan.scan(0, 100, |_| true)?;
+    assert_eq!(idx.count(), 2);
+    let batch = [
+        Change {
+            path: d.clone(),
+            kind: Modify,
+        },
+        Change {
+            path: e,
+            kind: Modify,
+        },
+    ];
+    attr("+O", &child)?;
+    attr("+O", &d)?;
+    assert!(plan.update(0, &mut idx, &batch, 100, MAX_STORAGE, || true)?);
+    assert_eq!(idx.count(), 0);
+    let mut cold = plan.scan(0, 100, |_| true)?;
+    attr("-O", &d)?;
+    for snap in [&mut idx, &mut cold] {
+        assert!(plan.update(0, snap, &batch, 100, MAX_STORAGE, || true)?);
+        assert!(snap.has_path(&allowed));
+        assert_eq!(snap.count(), 1);
+        assert_eq!(snap.unavailable, 1);
+    }
+    attr("-O", &child)?;
+    assert!(plan.update(
+        0,
+        &mut idx,
+        &[Change {
+            path: child,
+            kind: Modify
+        }],
+        100,
+        MAX_STORAGE,
+        || true
+    )?);
+    assert_eq!(idx.count(), 2);
+    assert_eq!(idx.unavailable, 0);
+    assert_eq!(idx.skipped, plan.scan(0, 100, |_| true)?.skipped);
+    let moved = root.with_file_name(format!("atlas-replaced-{}", std::process::id()));
+    fs::rename(&root, &moved)?;
+    fs::create_dir_all(&d)?;
+    fs::write(&allowed, [])?;
+    assert!(
+        plan.update(0, &mut idx, &batch, 100, MAX_STORAGE, || true)
+            .is_err()
+    );
+    assert!(!plan.contains(0, &idx, &allowed));
+    fs::remove_dir_all(moved)?;
+    fs::remove_dir_all(root)
+}

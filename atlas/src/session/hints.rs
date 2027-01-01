@@ -140,6 +140,7 @@ impl Hints {
             skipped: 0,
             restricted: 0,
             unavailable: 0,
+            unavailable_dirs: Default::default(),
             capped: false,
         };
         let mut free = bytes.min(MAX_STORAGE);

@@ -122,6 +122,7 @@ impl Plan {
         let mut capped = false;
         let mut skipped = 0;
         let mut unavailable = 0;
+        let mut unavailable_dirs = Vec::new();
         for (path, kind) in touched {
             if !keep() {
                 return Err(interrupted());
@@ -159,7 +160,11 @@ impl Plan {
                         prune.insert(path);
                         continue;
                     }
-                    if meta.is_dir() && kind == ChangeKind::Modify && known.is_none() {
+                    if meta.is_dir()
+                        && kind == ChangeKind::Modify
+                        && known.is_none()
+                        && !idx.unavailable_dirs.contains(path)
+                    {
                         continue;
                     }
                     let file = meta.is_file();
@@ -169,6 +174,11 @@ impl Plan {
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Ok(meta) if meta.is_dir() => {
+                    skipped += 1;
+                    unavailable += 1;
+                    unavailable_dirs.push(path.to_owned());
+                }
                 _ => {
                     skipped += 1;
                     unavailable += 1;
@@ -242,6 +252,7 @@ impl Plan {
                 skipped += subtree.skipped;
                 restricted += subtree.restricted;
                 unavailable += subtree.unavailable;
+                unavailable_dirs.extend(subtree.unavailable_dirs);
                 capped |= subtree.capped;
                 incoming.append(&mut subtree.entries);
             } else {
@@ -292,6 +303,17 @@ impl Plan {
             idx.entries.append(&mut incoming);
             idx.entries
                 .sort_unstable_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
+        }
+        if !prune.is_empty() {
+            let before = idx.unavailable_dirs.len();
+            idx.unavailable_dirs
+                .retain(|p| !p.ancestors().any(|a| prune.contains(a)));
+            let cleared = before - idx.unavailable_dirs.len();
+            idx.skipped = idx.skipped.saturating_sub(cleared);
+            idx.unavailable = idx.unavailable.saturating_sub(cleared);
+        }
+        for path in unavailable_dirs {
+            idx.mark_directory(path);
         }
         idx.skipped += skipped;
         idx.restricted += restricted;

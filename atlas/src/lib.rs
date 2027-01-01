@@ -502,6 +502,9 @@ pub struct Index {
     pub skipped: usize,
     restricted: usize,
     unavailable: usize,
+    // Transient markers only. A directory timestamp change normally needs
+    // no walk, except when a formerly unavailable subtree returns.
+    unavailable_dirs: std::collections::BTreeSet<PathBuf>,
     pub capped: bool,
 }
 #[derive(Default)]
@@ -563,6 +566,14 @@ fn folder(root: &Path) -> io::Result<PathBuf> {
     Ok(absolute)
 }
 impl Index {
+    fn mark_directory(&mut self, path: PathBuf) {
+        // Bound independent recovery metadata even if an entire drive is offline.
+        if self.unavailable_dirs.len() < 1024 && path.as_os_str().len() <= 1024 {
+            self.unavailable_dirs.insert(path);
+        } else {
+            self.capped = true;
+        }
+    }
     pub fn scan(root: &Path) -> io::Result<Self> {
         Self::bounded(root, MAX_ENTRIES, MAX_STORAGE, MAX_DEPTH)
     }
@@ -621,6 +632,7 @@ impl Index {
             skipped: 0,
             restricted: 0,
             unavailable: 0,
+            unavailable_dirs: Default::default(),
             capped: false,
         };
         let mut stack = vec![fs::read_dir(root)?];
@@ -653,6 +665,9 @@ impl Index {
             if skip(&meta) {
                 idx.skipped += 1;
                 idx.unavailable += 1;
+                if meta.is_dir() {
+                    idx.mark_directory(path);
+                }
                 continue;
             }
             let Some(raw) = path.file_name().map(display_name) else {
