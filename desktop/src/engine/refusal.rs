@@ -27,7 +27,7 @@ fn ui_5_srch_5_refusal_keeps_active_search() -> io::Result<()> {
         let (client, commands, reply) = Client::isolated();
         let core = Core {
             ctx: egui::Context::default(),
-            reply,
+            reply: reply.into(),
             query: client.query.clone(),
             rev: client.revision.clone(),
             pending: client.pending.clone(),

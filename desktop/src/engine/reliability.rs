@@ -42,7 +42,7 @@ fn trial_at(
     let (client, requests, reply) = Client::isolated();
     let core = Core {
         ctx: ctx.clone(),
-        reply,
+        reply: reply.into(),
         query: client.query.clone(),
         rev: client.revision.clone(),
         pending: client.pending.clone(),
@@ -847,6 +847,94 @@ fn case_change_during_shutdown_cannot_publish_an_old_spelling() -> io::Result<()
                 .ok_or_else(denied)?;
         assert_eq!(page.hits[0].path, now);
         assert_eq!(page.hits[0].path.file_name(), now.file_name());
+        Ok(())
+    })
+}
+
+#[test]
+fn lost_batch_keeps_live_rows_until_verified_replacement() -> io::Result<()> {
+    trial("continuity", |t| {
+        t.specific()?;
+        let hit = t.a.selected_hit().ok_or_else(denied)?.clone();
+        let added = t.docs.join("alpha later.txt");
+        fs::write(&added, [])?;
+        let scans = t.r.scans;
+        let set = t.r.set.as_mut().ok_or_else(denied)?;
+        let now = Instant::now();
+        let slot = &mut set.slots[0];
+        slot.observe(Err(io::ErrorKind::InvalidData.into()), now);
+        slot.due = Some(now);
+        t.r.update();
+        assert_eq!(t.r.scans, scans + 1);
+        let set = t.r.set.as_ref().ok_or_else(denied)?;
+        assert!(set.authorize(&hit));
+        typing::frame(&mut t.a, &t.r.core.ctx, vec![]);
+        assert_eq!(t.a.selected_hit().map(|v| &v.id), Some(&hit.id));
+        assert!(t.a.page.status.contains("Partial"));
+        // Type while the replacement is outstanding. No update or action
+        // may turn the prior selection into the replacement at the same path.
+        typing::frame(&mut t.a, &t.r.core.ctx, vec![Event::Text(" ".into())]);
+        t.settle()?;
+        assert_eq!(t.a.q, "alpha ");
+        assert_eq!(t.a.selected_hit().map(|v| &v.id), Some(&hit.id));
+        let slot = &mut t.r.set.as_mut().ok_or_else(denied)?.slots[0];
+        slot.observe(Err(io::ErrorKind::InvalidData.into()), Instant::now());
+        slot.due = Some(Instant::now());
+        t.r.update();
+        let set = t.r.set.as_ref().ok_or_else(denied)?;
+        fs::rename(&hit.path, t.docs.join("moved.txt"))?;
+        fs::write(&hit.path, b"different")?;
+        assert!(!set.authorize(&hit));
+        // A subsequent write can also complete after the last nonblocking
+        // read. Require safe delivery throughout, then verify convergence.
+        let until = Instant::now() + Duration::from_secs(8);
+        loop {
+            t.settle()?;
+            assert!(t.a.page.hits.iter().all(|h| h.id != hit.id));
+            assert_ne!(t.a.selected_hit().map(|h| &h.path), Some(&added));
+            if t.a.page.hits.len() == 2 {
+                break;
+            }
+            if Instant::now() >= until {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(t.a.page.hits.len(), 2);
+        assert!(t.a.page.hits.iter().all(|r| r.id != hit.id));
+        let current =
+            t.a.page
+                .hits
+                .iter()
+                .find(|h| h.path == added)
+                .ok_or_else(denied)?
+                .clone();
+        fs::remove_file(&added)?;
+        assert!(!t.r.set.as_ref().ok_or_else(denied)?.authorize(&current));
+        Ok(())
+    })
+}
+
+#[test]
+fn revocation_supersedes_inflight_repair() -> io::Result<()> {
+    trial("revokecatchup", |t| {
+        t.specific()?;
+        let hit = t.a.selected_hit().ok_or_else(denied)?.clone();
+        let slot = &mut t.r.set.as_mut().ok_or_else(denied)?.slots[0];
+        slot.observe(Err(io::ErrorKind::InvalidData.into()), Instant::now());
+        slot.due = Some(Instant::now());
+        t.r.update();
+        assert_eq!(t.r.running, 1);
+        assert!(t.a.client.send(Action::Forget(t.docs.clone())));
+        t.settle()?;
+        assert!(t.r.set.is_none());
+        assert!(t.a.page.hits.is_empty());
+        assert!(
+            !t.a.client
+                .rx
+                .try_iter()
+                .any(|n| matches!(n,News::Copy(_,v) if v==copy_path(&hit)))
+        );
         Ok(())
     })
 }

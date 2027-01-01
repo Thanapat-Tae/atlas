@@ -1,5 +1,6 @@
 use atlas::{Index, Query, Watcher, session};
 use eframe::egui;
+mod mail;
 #[cfg(test)]
 #[path = "traversal.rs"]
 mod traversal;
@@ -80,7 +81,7 @@ impl Drop for Worker {
     }
 }
 pub struct Client {
-    pub rx: Receiver<News>,
+    pub rx: mail::Inbox,
     tx: SyncSender<Option<Action>>,
     query: Arc<Mutex<String>>,
     revision: Arc<AtomicU64>,
@@ -95,7 +96,7 @@ impl Client {
         let (reply, rx) = mpsc::sync_channel(16);
         (
             Self {
-                rx,
+                rx: mail::Inbox::Fake(rx),
                 tx,
                 query: Arc::new(Mutex::new(String::new())),
                 revision: Arc::new(AtomicU64::new(0)),
@@ -109,7 +110,7 @@ impl Client {
     }
     pub fn start(ctx: egui::Context) -> Self {
         let (tx, requests) = mpsc::sync_channel(16);
-        let (reply, rx) = mpsc::sync_channel(16);
+        let (reply, rx) = mail::channel();
         let query = Arc::new(Mutex::new(String::new()));
         let revision = Arc::new(AtomicU64::new(0));
         let pending = Arc::new(AtomicU64::new(0));
@@ -165,7 +166,7 @@ impl Client {
 }
 struct Core {
     ctx: egui::Context,
-    reply: SyncSender<News>,
+    reply: mail::Replies,
     query: Arc<Mutex<String>>,
     rev: Arc<AtomicU64>,
     pending: Arc<AtomicU64>,

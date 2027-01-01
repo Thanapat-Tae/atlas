@@ -36,7 +36,7 @@ fn ui_5_bg_3_first_character_session() -> io::Result<()> {
         let (client, commands, reply) = Client::isolated();
         let core = Core {
             ctx: ctx.clone(),
-            reply,
+            reply: reply.into(),
             query: client.query.clone(),
             rev: client.revision.clone(),
             pending: client.pending.clone(),

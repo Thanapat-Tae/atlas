@@ -169,11 +169,22 @@ struct Slot {
     expanded: bool,
     restored: bool,
     due: Option<Instant>,
+    catchup: Option<Instant>,
 }
 
 const COALESCE: Duration = Duration::from_millis(100);
 const GAP: Duration = Duration::from_secs(20);
 impl Slot {
+    // A scan crossed another lost batch. Drain until the writer settles,
+    // with a hard upper bound on deferral. Keep the last validated index.
+    fn defer(&mut self, now: Instant) {
+        self.batch.clear();
+        self.flush = None;
+        self.restored = self.snapshot.is_some();
+        self.status = "Updates interrupted · Checking changes".into();
+        self.catchup = Some(now + GAP);
+        self.due = Some(now + Duration::from_secs(1));
+    }
     fn observe(&mut self, events: io::Result<Vec<atlas::Change>>, now: Instant) {
         let room = 1024usize.saturating_sub(self.batch.len());
         match events {
@@ -236,6 +247,7 @@ impl Set {
                 expanded: false,
                 restored: false,
                 due: None,
+                catchup: None,
             })
             .collect();
         Self {
@@ -315,6 +327,7 @@ impl Set {
                 }
                 .into();
                 s.due = None;
+                s.catchup = None;
                 s.batch.clear();
                 s.flush = None;
                 self.todo.push_back(i);
@@ -350,8 +363,11 @@ impl Set {
                 && (!s.restored || Self::current_name(hit))
         }) && verified(hit)
     }
+    fn checking(&self) -> bool {
+        self.busy() || self.slots.iter().any(|s| s.catchup.is_some())
+    }
     fn summarize(&self, info: &mut Overview) {
-        info.scanning = self.busy();
+        info.scanning = self.checking();
         info.coverage = self
             .slots
             .iter()
@@ -375,7 +391,7 @@ impl Set {
         let complete = indexes.len();
         let total = self.slots.len() + self.plan.blocked.len();
         let mut page = if complete == 0 {
-            if self.busy() {
+            if self.checking() {
                 return None;
             }
             notice("Folder unavailable or excluded. Open Locations to review access.")
@@ -393,18 +409,28 @@ impl Set {
                     .or_else(|| (!stop()).then(|| notice("Results changed. Rescan to refresh.")))?
             }
         };
-        if self.slots.iter().any(|s| s.restored) && !page.hits.iter().all(Self::current_name) {
-            self.browse = None;
-            return Some(notice("Names changed. Checking live locations."));
+        if self.slots.iter().any(|s| s.restored) {
+            // A renamed neighbour must not erase an independently verified
+            // selection. Do not page across a stale rank boundary.
+            let count = page.hits.len();
+            page.hits.retain(|hit| self.authorize(hit));
+            if count != page.hits.len() {
+                self.browse = None;
+                page.batch = None;
+                page.status = "Partial · Checking changed names".into();
+                if page.hits.is_empty() {
+                    page.message = "Names changed. Checking live locations.".into();
+                }
+            }
         }
-        if self.busy() || complete != total {
+        if self.checking() || complete != total {
             page.status = page
                 .status
                 .replacen(" matches", " shown", 1)
                 .replacen(" match", " shown", 1);
             page.status.push_str(&format!(
                 "   ·   Partial · {complete}/{total} ready · {}",
-                if self.busy() {
+                if self.checking() {
                     "Indexing"
                 } else {
                     "Unavailable or excluded"
@@ -416,9 +442,21 @@ impl Set {
     fn poll(&mut self, now: Instant) -> Vec<usize> {
         let mut dirty = Vec::new();
         for (i, s) in self.slots.iter_mut().enumerate() {
+            if s.catchup.is_some() && s.watcher.is_none() && self.plan.valid(i) {
+                s.watcher = Watcher::start(&self.plan.roots[i].path).ok();
+            }
             if let Some(w) = s.watcher.as_mut() {
                 let changes = self.plan.changes(i, w, 0);
-                s.observe(changes, now);
+                if let Some(deadline) = s.catchup {
+                    if !matches!(&changes, Ok(v) if v.is_empty()) {
+                        if changes.is_err() {
+                            s.watcher = None;
+                        }
+                        s.due = Some((now + Duration::from_secs(1)).min(deadline));
+                    }
+                } else {
+                    s.observe(changes, now);
+                }
             }
             if s.due.is_some_and(|t| t <= now) {
                 dirty.push(i)
@@ -437,7 +475,7 @@ impl Set {
         let slot = &mut self.slots[n];
         slot.due = None;
         let events = std::mem::take(&mut slot.batch);
-        if slot.watcher.is_none() {
+        if slot.watcher.is_none() || slot.catchup.is_some() {
             return Err(denied());
         }
         let idx = slot.snapshot.as_mut().ok_or_else(denied)?;
@@ -1141,7 +1179,7 @@ impl Runner<'_> {
     fn update(&mut self) {
         let now = Instant::now();
         let mut notify = false;
-        while let Ok(done) = self.rx.try_recv() {
+        while let Ok(mut done) = self.rx.try_recv() {
             self.running -= 1;
             let Some(set) = &mut self.set else { continue };
             if !Arc::ptr_eq(&set.stop, &done.stop) {
@@ -1152,6 +1190,43 @@ impl Runner<'_> {
                 continue;
             };
             slot.earliest = now;
+            // The watch was armed before enumeration. Reconcile the intervening
+            // notifications against the private result before replacing live rows.
+            if let Ok(index) = &mut done.result
+                && let Some(watch) = slot.watcher.as_mut()
+            {
+                let start = Instant::now();
+                let replay = (|| -> io::Result<()> {
+                    // A rename and its replacement can arrive in distinct
+                    // completions. Drain only this watch and share one deadline
+                    // across all completions, including work spent rearming.
+                    for _ in 0..8 {
+                        let changes = set.plan.changes(done.index, watch, 0)?;
+                        if changes.is_empty() {
+                            return Ok(());
+                        }
+                        set.plan.update(
+                            done.index,
+                            index,
+                            &changes,
+                            slot.reserved.0,
+                            slot.reserved.1,
+                            || {
+                                self.core.pending.load(Ordering::Acquire) == 0
+                                    && start.elapsed() < COALESCE
+                            },
+                        )?;
+                    }
+                    Err(io::ErrorKind::Interrupted.into())
+                })();
+                if replay.is_err() {
+                    slot.watcher = None;
+                    slot.defer(now);
+                    self.dirty = true;
+                    notify = true;
+                    continue;
+                }
+            }
             match done.result {
                 Ok(idx) => {
                     slot.status = idx
@@ -1240,7 +1315,7 @@ impl Runner<'_> {
                 let mut ids = s.poll(now);
                 if health {
                     for (i, slot) in s.slots.iter().enumerate() {
-                        if slot.due.is_some() && !ids.contains(&i) {
+                        if slot.due.is_some() && slot.catchup.is_none() && !ids.contains(&i) {
                             ids.push(i)
                         }
                     }
@@ -1252,20 +1327,19 @@ impl Runner<'_> {
                     } else {
                         atlas::MAX_ENTRIES
                     };
-                    let rev = self.core.rev.load(Ordering::Acquire);
                     let start = Instant::now();
                     let updated = s.patch(n, limit, now, || {
-                        self.core.rev.load(Ordering::Acquire) == rev
-                            && self.core.pending.load(Ordering::Acquire) == 0
-                            && start.elapsed() < Duration::from_millis(100)
+                        self.core.pending.load(Ordering::Acquire) == 0 && start.elapsed() < COALESCE
                     });
                     match updated {
                         Ok(false) => continue,
                         Ok(true) => {}
                         Err(_) => {
                             let slot = &mut s.slots[n];
-                            slot.snapshot = None;
-                            slot.reserved = (0, 0);
+                            // An incomplete delta is not evidence of lost access.
+                            // Warm rows remain subject to live validation. A true
+                            // revocation is handled by invalidate before delivery.
+                            slot.restored = slot.snapshot.is_some();
                             slot.watcher = None;
                             repair.push(n);
                         }
