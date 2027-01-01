@@ -31,12 +31,16 @@ Studio and Finance each contain a file named `Budget.xlsx`. Check **File details
 
 **Upgrading?** Quit Atlas first, including any copy in the tray. Keep a private backup of the entire `%LOCALAPPDATA%\AtlasAlpha-v1` folder and extract the new version into a separate folder. See [upgrade and rollback](#upgrade-and-rollback).
 
+> [!IMPORTANT]
+> **Atlas v0.2.0 is unsigned.** Windows may show “Unknown publisher” or [SmartScreen may say it doesn't recognize the app](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation). A matching checksum confirms the ZIP matches the published file. It cannot verify the publisher or guarantee the app is safe.
+>
+> Keep Windows protections enabled. **Do not run Atlas** if the checksum differs, your security software reports a threat, or the app requests administrator access. If you're unsure about a warning or the download source, cancel and [ask for help](https://github.com/Thanapat-Tae/atlas/issues).
+
 1. Download the [Windows 11 x64 portable ZIP](https://github.com/Thanapat-Tae/atlas/releases/download/v0.2.0/Atlas-0.2.0-win-x64-portable.zip). In PowerShell, run `Get-FileHash .\Atlas-0.2.0-win-x64-portable.zip` from the download folder and compare the result with the [SHA-256 checksum](https://github.com/Thanapat-Tae/atlas/releases/download/v0.2.0/SHA256SUMS.txt). A working OpenGL driver is required. You don't need an installer or Rust.
 2. Choose **Extract All** to unpack all six files into a new folder. Close any other copies of Atlas and open **Atlas.exe**.
 3. Type part of a filename. On first use, Atlas searches eligible local Desktop, Documents, Downloads, Pictures, Music and Videos folders for this session. To search just one folder, press <kbd>Ctrl</kbd> + <kbd>L</kbd> before typing.
 
-> [!IMPORTANT]
-> The v0.2.0 portable build is unsigned. Keep Windows protections enabled. Stop if the checksum differs, Windows shows a security warning or the app requests administrator access. See the [release notes](https://github.com/Thanapat-Tae/atlas/releases/tag/v0.2.0) for testing limits.
+See the [release notes](https://github.com/Thanapat-Tae/atlas/releases/tag/v0.2.0) for testing limits.
 
 ## Find the right copy
 
